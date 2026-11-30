@@ -189,6 +189,67 @@ export const OvertimeManager: React.FC = () => {
     return items.sort((a, b) => b.date.localeCompare(a.date));
   }, [overtimes, isBranchAdmin, userBranchId, selectedBranch, selectedStatus, searchQuery, staff]);
 
+  const overtimeTotalsByStaff = useMemo(() => {
+    const totals = new Map<string, {
+      staffId: string;
+      branchId: string;
+      minutes: number;
+      amount: number;
+      approvedCount: number;
+      paidCount: number;
+    }>();
+
+    let items = overtimes.filter(o => o.date.startsWith(scanMonth));
+
+    if (isBranchAdmin && userBranchId) {
+      items = items.filter(o => o.branchId === userBranchId);
+    } else if (selectedBranch !== "ALL") {
+      items = items.filter(o => o.branchId === selectedBranch);
+    }
+
+    const query = searchQuery.trim().toLowerCase();
+    if (query) {
+      items = items.filter(o => {
+        const staffRecord = staff.find(s => s.id === o.staffId);
+        return (
+          staffRecord?.fullName.toLowerCase().includes(query) ||
+          staffRecord?.employeeCode.toLowerCase().includes(query) ||
+          o.date.includes(query)
+        );
+      });
+    }
+
+    items
+      .filter(o => o.status === OvertimeStatus.APPROVED || o.status === OvertimeStatus.PAID)
+      .forEach(o => {
+        const minutes = o.approvedOvertimeMinutes ?? o.overtimeMinutes;
+        const amount = o.overtimeAmountSnapshot || 0;
+        const existing = totals.get(o.staffId);
+        if (existing) {
+          existing.minutes += minutes;
+          existing.amount += amount;
+          if (o.status === OvertimeStatus.APPROVED) existing.approvedCount += 1;
+          if (o.status === OvertimeStatus.PAID) existing.paidCount += 1;
+        } else {
+          totals.set(o.staffId, {
+            staffId: o.staffId,
+            branchId: o.branchId,
+            minutes,
+            amount,
+            approvedCount: o.status === OvertimeStatus.APPROVED ? 1 : 0,
+            paidCount: o.status === OvertimeStatus.PAID ? 1 : 0
+          });
+        }
+      });
+
+    return Array.from(totals.values()).sort((a, b) => b.amount - a.amount);
+  }, [overtimes, scanMonth, isBranchAdmin, userBranchId, selectedBranch, searchQuery, staff]);
+
+  const overtimeGrandTotal = useMemo(
+    () => overtimeTotalsByStaff.reduce((total, row) => total + row.amount, 0),
+    [overtimeTotalsByStaff]
+  );
+
   // Summary Metrics
   const summary = useMemo(() => {
     const list = isBranchAdmin && userBranchId ? overtimes.filter(o => o.branchId === userBranchId) : overtimes;
@@ -310,6 +371,69 @@ export const OvertimeManager: React.FC = () => {
             </h4>
           </div>
         </div>
+      </div>
+
+      {/* Totals per employee */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-4 py-3 border-b border-slate-200">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Total Lembur Masing-masing Pegawai</h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Periode absensi {scanMonth} · hanya lembur APPROVED dan PAID
+            </p>
+          </div>
+          <div className="text-left sm:text-right">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">Total nominal periode</div>
+            <div className="text-lg font-bold text-emerald-700">
+              Rp{overtimeGrandTotal.toLocaleString("id-ID")}
+            </div>
+          </div>
+        </div>
+        {overtimeTotalsByStaff.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-400">
+            Belum ada lembur disetujui atau dibayar pada periode ini.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 text-slate-500 border-b border-slate-200 font-semibold">
+                  <th className="py-3 px-4">Pegawai</th>
+                  <th className="py-3 px-4">Cabang</th>
+                  <th className="py-3 px-4">Durasi Disetujui</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Total Nominal</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {overtimeTotalsByStaff.map((row) => {
+                  const staffRecord = staff.find(s => s.id === row.staffId);
+                  const branch = branches.find(b => b.id === row.branchId);
+                  return (
+                    <tr key={row.staffId} className="hover:bg-slate-50/80">
+                      <td className="py-3 px-4">
+                        <div className="font-bold text-slate-800">{staffRecord?.fullName || "Pegawai Tidak Dikenal"}</div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">{staffRecord?.employeeCode || "-"}</div>
+                      </td>
+                      <td className="py-3 px-4 text-slate-600">{branch?.name || row.branchId || "-"}</td>
+                      <td className="py-3 px-4">
+                        <span className="font-bold text-slate-900">{row.minutes} menit</span>
+                        <span className="text-[11px] text-slate-500"> ({(row.minutes / 60).toFixed(1)} jam)</span>
+                      </td>
+                      <td className="py-3 px-4 text-slate-600">
+                        {row.approvedCount > 0 && <span className="mr-2">{row.approvedCount} disetujui</span>}
+                        {row.paidCount > 0 && <span>{row.paidCount} dibayar</span>}
+                      </td>
+                      <td className="py-3 px-4 text-right font-bold text-emerald-700">
+                        Rp{row.amount.toLocaleString("id-ID")}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Filters & Search */}
