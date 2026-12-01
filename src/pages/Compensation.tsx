@@ -45,6 +45,7 @@ import {
 } from "lucide-react";
 import { normalizeReferralServiceName } from "../utils/referralIncentives";
 import { AccrualPeriod, filterAccrualsByPeriod, formatDateInputValue } from "../utils/accrualPeriodFilter";
+import { canCorrectAccrualDate } from "../utils/accrualDateCorrection";
 
 type CompensationRuleType = "PERCENTAGE" | "FIXED_PER_TREATMENT" | "BASE_SALARY" | "TAX_PERCENTAGE";
 const ACCRUAL_SYNC_BATCH_SIZE = 6;
@@ -1475,7 +1476,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                             </span>
                           )}
                           {currentUser?.role === UserRole.SUPER_ADMIN &&
-                            /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(a.sourceId) && (
+                            canCorrectAccrualDate(a.sourceId, a.ruleIdSnapshot) && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2067,7 +2068,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
             </div>
             <h3 className="text-base font-bold text-slate-900 text-center">Koreksi Periode Akrual</h3>
             <p className="text-xs text-slate-600 text-center mt-2 leading-relaxed">
-              Nominal insentif tetap sama. Tanggal pilihan harus sama dengan tanggal pembayaran sukses terakhir pada invoice terkait.
+              Nominal insentif tetap sama. Tanggal pilihan harus sama dengan tanggal pembayaran sukses terakhir pada invoice atau kunjungan terkait.
               Koreksi ditolak jika akrual sudah masuk payroll atau memiliki jurnal; tanggal dan alasan perubahan disimpan untuk audit.
             </p>
             <div className="mt-5 space-y-3">
