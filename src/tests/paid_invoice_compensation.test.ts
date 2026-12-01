@@ -106,6 +106,12 @@ describe("Automatic compensation for paid invoices", () => {
       updatedAt: AppClock.nowISO()
     });
     await treatmentRepo.startTreatmentJob(treatment.id);
+    await treatmentRepo.requestTreatmentLabOrder(
+      treatment.id,
+      UserRole.DOCTOR,
+      visit.branchId,
+      "doc-syafira"
+    );
     const labOrder = await labRepo.createLabOrder({
       treatmentJobId: treatment.id,
       branchId: visit.branchId,

@@ -58,6 +58,7 @@ import {
 } from "../utils/branchRMSettings";
 import { calculatePayrollTax } from "../utils/payrollTax";
 import { getDoctorShareBaseAmount } from "../utils/labCompensation";
+import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
 import {
   getOperationalDateString,
   isValidCalendarDateString,
@@ -4304,6 +4305,43 @@ export class MockTreatmentRepository implements TreatmentRepository {
       currentUserId
     );
 
+    return { ...job };
+  }
+
+  async requestTreatmentLabOrder(
+    id: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null,
+    currentUserId?: string | null
+  ): Promise<TreatmentJob> {
+    const job = db.treatmentJobs.find((treatment) => treatment.id === id);
+    if (!job) throw new Error("TreatmentJob tidak ditemukan");
+    if (currentUserRole !== UserRole.DOCTOR || !currentUserId) {
+      throw new Error("Hanya dokter penanggung jawab yang dapat meminta order laboratorium.");
+    }
+    if ((job.assignedDoctorId || job.doctorId) !== currentUserId) {
+      throw new Error("Dokter tidak ditugaskan pada tindakan ini.");
+    }
+    if (userBranchId && userBranchId !== job.branchId) {
+      throw new Error("Dokter tidak memiliki izin tindakan di cabang ini.");
+    }
+    if (job.status !== TreatmentJobStatus.DALAM_PROSES) {
+      throw new Error("Permintaan order laboratorium hanya dapat dibuat untuk tindakan dalam proses.");
+    }
+    const service = db.services.find((item) => item.id === job.serviceId);
+    if (!service || !isLabOrderCandidateService(service)) {
+      throw new Error("Layanan tindakan ini tidak memenuhi syarat untuk order laboratorium.");
+    }
+    if (db.labOrders.some((order) =>
+      order.treatmentJobId === id && order.status !== "CANCELLED"
+    )) {
+      throw new Error("Order laboratorium aktif sudah dibuat untuk tindakan ini.");
+    }
+    if (!job.labRequestedAt) {
+      job.labRequestedAt = AppClock.nowISO();
+      job.labRequestedBy = currentUserId;
+      job.updatedAt = AppClock.nowISO();
+    }
     return { ...job };
   }
 
@@ -9853,8 +9891,17 @@ export class MockLabRepository implements LabRepository {
     expectedAt?: string | null;
     createdBy?: string;
   }): Promise<LabOrder> {
-    if (db.labOrders.some((order) => order.treatmentJobId === data.treatmentJobId)) {
+    if (db.labOrders.some((order) =>
+      order.treatmentJobId === data.treatmentJobId && order.status !== "CANCELLED"
+    )) {
       throw new Error("Tindakan ini sudah memiliki order laboratorium.");
+    }
+    const treatment = db.treatmentJobs.find((item) => item.id === data.treatmentJobId);
+    if (!treatment || treatment.branchId !== data.branchId) {
+      throw new Error("Tindakan tidak ditemukan pada cabang order laboratorium.");
+    }
+    if (!treatment.labRequestedAt) {
+      throw new Error("Order laboratorium hanya dapat dibuat setelah Dokter mengajukan permintaan.");
     }
     const now = AppClock.nowISO();
     const order: LabOrder = {
