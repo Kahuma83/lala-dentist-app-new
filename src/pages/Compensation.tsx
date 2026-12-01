@@ -44,8 +44,10 @@ import {
   Pencil
 } from "lucide-react";
 import { normalizeReferralServiceName } from "../utils/referralIncentives";
+import { AccrualPeriod, filterAccrualsByPeriod, formatDateInputValue } from "../utils/accrualPeriodFilter";
 
 type CompensationRuleType = "PERCENTAGE" | "FIXED_PER_TREATMENT" | "BASE_SALARY" | "TAX_PERCENTAGE";
+const ACCRUAL_SYNC_BATCH_SIZE = 6;
 
 const compensationRuleOptions: Array<{
   type: CompensationRuleType;
@@ -111,6 +113,13 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncingAccruals, setSyncingAccruals] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{
+    completed: number;
+    total: number;
+    refreshing: boolean;
+  } | null>(null);
+  const [accrualPeriod, setAccrualPeriod] = useState<AccrualPeriod>("MONTH");
+  const [accrualPeriodDate, setAccrualPeriodDate] = useState(() => formatDateInputValue(new Date()));
 
   const [activeTab, setActiveTab] = useState<"RULES" | "ACCRUALS">("RULES");
   const [showRuleModal, setShowRuleModal] = useState(false);
@@ -179,6 +188,11 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   const isAssistant = currentUser?.role === UserRole.DOCTOR_ASSISTANT;
   const isEmployeePortal = employeePortal && (
     currentUser?.role === UserRole.BRANCH_ADMIN || isAssistant
+  );
+
+  const periodAccruals = useMemo(
+    () => filterAccrualsByPeriod(accruals, accrualPeriod, accrualPeriodDate),
+    [accrualPeriod, accrualPeriodDate, accruals]
   );
 
   const loadData = async () => {
@@ -596,14 +610,35 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       );
       let createdCount = 0;
       const failures: string[] = [];
-      for (const treatment of completedTreatments) {
-        try {
-          createdCount += (await compRepo.calculateAndAccrueForTreatment(treatment.id)).length;
-        } catch (err) {
-          failures.push(`${treatment.id}: ${err instanceof Error ? err.message : "kesalahan tidak diketahui"}`);
+      setSyncProgress({ completed: 0, total: completedTreatments.length, refreshing: false });
+      for (let offset = 0; offset < completedTreatments.length; offset += ACCRUAL_SYNC_BATCH_SIZE) {
+        const batch = completedTreatments.slice(offset, offset + ACCRUAL_SYNC_BATCH_SIZE);
+        const results = await Promise.all(batch.map(async (treatment) => {
+          try {
+            return { created: (await compRepo.calculateAndAccrueForTreatment(treatment.id)).length, failure: null };
+          } catch (err) {
+            return {
+              created: 0,
+              failure: `${treatment.id}: ${err instanceof Error ? err.message : "kesalahan tidak diketahui"}`
+            };
+          }
+        }));
+        for (const result of results) {
+          createdCount += result.created;
+          if (result.failure) failures.push(result.failure);
         }
+        setSyncProgress({
+          completed: Math.min(offset + batch.length, completedTreatments.length),
+          total: completedTreatments.length,
+          refreshing: false
+        });
       }
 
+      setSyncProgress({
+        completed: completedTreatments.length,
+        total: completedTreatments.length,
+        refreshing: true
+      });
       await loadData();
       setFeedbackMessage(
         createdCount > 0
@@ -617,6 +652,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       setErrorMessage(err instanceof Error ? err.message : "Gagal menyinkronkan akrual tindakan selesai.");
     } finally {
       setSyncingAccruals(false);
+      setSyncProgress(null);
     }
   };
 
@@ -1271,10 +1307,45 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                 className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingAccruals ? "animate-spin" : ""}`} />
-                {syncingAccruals ? "Menyinkronkan..." : "Sinkronkan Tindakan Lunas"}
+                {syncingAccruals
+                  ? syncProgress?.refreshing
+                    ? "Memuat ulang akrual..."
+                    : syncProgress
+                      ? `Sinkron ${syncProgress.completed}/${syncProgress.total}...`
+                      : "Menyiapkan sinkronisasi..."
+                  : "Sinkronkan Tindakan Lunas"}
               </button>
             </div>
           )}
+          <div className="flex flex-wrap items-end gap-3 p-3 border-b border-slate-100">
+            <label className="flex flex-col gap-1 text-[11px] font-semibold text-slate-600">
+              Periode
+              <select
+                value={accrualPeriod}
+                onChange={(event) => setAccrualPeriod(event.target.value as AccrualPeriod)}
+                className="min-w-36 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700"
+              >
+                <option value="DAY">Harian</option>
+                <option value="WEEK">Mingguan (Senin–Minggu)</option>
+                <option value="MONTH">Bulanan</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] font-semibold text-slate-600">
+              {accrualPeriod === "MONTH" ? "Bulan" : accrualPeriod === "WEEK" ? "Tanggal dalam minggu" : "Tanggal"}
+              <input
+                type={accrualPeriod === "MONTH" ? "month" : "date"}
+                value={accrualPeriod === "MONTH" ? accrualPeriodDate.slice(0, 7) : accrualPeriodDate}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value) setAccrualPeriodDate(accrualPeriod === "MONTH" ? `${value}-01` : value);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700"
+              />
+            </label>
+            <span className="pb-2 text-[11px] text-slate-500">
+              {periodAccruals.length} akrual pada periode ini
+            </span>
+          </div>
           <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -1303,8 +1374,14 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                       : "Belum ada akrual kompensasi tercatat. Akrual hanya dihitung setelah tindakan selesai dan invoice LUNAS; Super Admin dapat menyinkronkan tindakan yang memenuhi syarat."}
                   </td>
                 </tr>
+              ) : periodAccruals.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                    Tidak ada akrual pada periode yang dipilih.
+                  </td>
+                </tr>
               ) : (
-                accruals.map((a) => {
+                periodAccruals.map((a) => {
                   const jrn = getCompensationJournal(a.id);
                   const sourceTreatments = accrualSourceTreatments.get(a.sourceId) || [];
                   const patientId = sourceTreatments[0]?.patientId;
