@@ -6129,6 +6129,18 @@ export class MockCompensationRepository implements CompensationRepository {
     return createdAccruals;
   }
 
+  async correctAccrualDate(
+    _id: string,
+    _accruedDate: string,
+    _reason: string,
+    currentUserRole?: UserRole
+  ): Promise<CompensationAccrual> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat mengoreksi periode akrual.");
+    }
+    throw new Error("Koreksi periode akrual memerlukan database Supabase.");
+  }
+
   async deleteAccrual(id: string, currentUserRole?: UserRole): Promise<boolean> {
     if (currentUserRole && currentUserRole !== UserRole.SUPER_ADMIN && currentUserRole !== UserRole.BRANCH_ADMIN) {
       throw new Error("Akses ditolak: Hanya Super Admin atau Branch Admin yang dapat menghapus akrual kompensasi.");

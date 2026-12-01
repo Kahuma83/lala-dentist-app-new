@@ -1088,6 +1088,12 @@ export interface CompensationRepository {
     currentUserRole?: UserRole
   ): Promise<AssistantTreatmentIncentiveRate>;
   calculateAndAccrueForTreatment(treatmentJobId: string): Promise<CompensationAccrual[]>;
+  correctAccrualDate(
+    id: string,
+    accruedDate: string,
+    reason: string,
+    currentUserRole?: UserRole
+  ): Promise<CompensationAccrual>;
   deleteAccrual(id: string, currentUserRole?: UserRole): Promise<boolean>;
   deleteCompensationRule(id: string, currentUserRole?: UserRole): Promise<boolean>;
 }

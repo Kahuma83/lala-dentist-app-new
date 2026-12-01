@@ -8089,6 +8089,33 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     return (data || []).map((row: any) => this.mapCompensationAccrualFromDb(row));
   }
 
+  async correctAccrualDate(
+    id: string,
+    accruedDate: string,
+    reason: string,
+    currentUserRole?: UserRole
+  ): Promise<CompensationAccrual> {
+    ensureSupabaseConnected();
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat mengoreksi periode akrual.");
+    }
+    if (!isValidUUID(id)) throw new Error("ID akrual kompensasi tidak valid.");
+    if (!isValidCalendarDateString(accruedDate)) throw new Error("Tanggal periode akrual tidak valid.");
+    if (reason.trim().length < 5 || reason.trim().length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+
+    const { data, error } = await supabase.rpc("correct_compensation_accrual_date", {
+      p_accrual_id: id,
+      p_accrued_date: accruedDate,
+      p_reason: reason.trim()
+    });
+    if (error) throw new Error(`Gagal mengoreksi periode akrual kompensasi: ${error.message}`);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row?.id) throw new Error("Database tidak mengembalikan akrual yang telah dikoreksi.");
+    return this.mapCompensationAccrualFromDb(row);
+  }
+
   async getIncentiveAdjustments(): Promise<CompensationIncentiveAdjustment[]> {
     ensureSupabaseConnected();
     const { data, error } = await supabase
