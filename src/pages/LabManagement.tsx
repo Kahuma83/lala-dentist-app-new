@@ -10,7 +10,7 @@ import {
   Wallet
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
-import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
+import { isPendingLabOrderTreatment } from "../utils/labOrderEligibility";
 import {
   AccountCategory,
   AccountType,
@@ -119,16 +119,18 @@ export const LabManagement: React.FC = () => {
   const visitById = useMemo(() => new Map(visits.map((visit) => [visit.id, visit])), [visits]);
   const patientById = useMemo(() => new Map(patients.map((patient) => [patient.id, patient])), [patients]);
   const serviceById = useMemo(() => new Map(services.map((service) => [service.id, service])), [services]);
-  const orderTreatmentIds = useMemo(() => new Set(orders.map((order) => order.treatmentJobId)), [orders]);
+  const orderTreatmentIds = useMemo(
+    () => new Set(orders.filter((order) => order.status !== "CANCELLED").map((order) => order.treatmentJobId)),
+    [orders]
+  );
   const eligibleTreatments = useMemo(
     () => treatmentJobs.filter((treatment) => {
       const service = serviceById.get(treatment.serviceId);
-      return Boolean(
-        service
-        && isLabOrderCandidateService(service)
-        && !orderTreatmentIds.has(treatment.id)
-        && treatment.status !== "DIBATALKAN"
-        && (!branchFilter || treatment.branchId === branchFilter)
+      return isPendingLabOrderTreatment(
+        treatment,
+        service,
+        orderTreatmentIds.has(treatment.id),
+        branchFilter
       );
     }),
     [treatmentJobs, serviceById, orderTreatmentIds, branchFilter]
@@ -193,6 +195,15 @@ export const LabManagement: React.FC = () => {
     setLabName("");
     setExpectedAt("");
     setIsOrderModalOpen(true);
+  };
+
+  const handleRefresh = async () => {
+    try {
+      await refreshData();
+      await loadOrders();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Gagal memuat ulang permintaan laboratorium.");
+    }
   };
 
   const handleCreateOrder = async (event: React.FormEvent) => {
@@ -447,7 +458,7 @@ export const LabManagement: React.FC = () => {
           )}
           <button
             type="button"
-            onClick={() => void loadOrders()}
+            onClick={() => void handleRefresh()}
             disabled={isLoading}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
@@ -656,7 +667,7 @@ export const LabManagement: React.FC = () => {
               <button type="button" onClick={() => setIsOrderModalOpen(false)} className="text-slate-500">Tutup</button>
             </div>
             <label className="block text-xs font-semibold text-slate-700">
-              Tindakan gigi palsu / prostodonti yang akan dikirim ke lab
+              Permintaan Dokter yang akan dibuatkan order lab
               <select value={selectedTreatmentId} onChange={(event) => setSelectedTreatmentId(event.target.value)} required className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal">
                 {eligibleTreatments.map((treatment) => {
                   const visit = visitById.get(treatment.visitId);
@@ -752,7 +763,7 @@ export const LabManagement: React.FC = () => {
       {!bankAccounts.length && <p className="text-[11px] text-amber-700">Belum ada akun rekening bank aktif di Bagan Akun; pembayaran lab belum dapat diposting.</p>}
       {!labExpenseAccounts.length && <p className="text-[11px] text-amber-700">Akun Beban Laboratorium belum tersedia; pembayaran lab belum dapat diposting dengan aman.</p>}
       {orders.length === 0 && eligibleTreatments.length > 0 && !isLoading && (
-        <p className="flex items-start gap-2 text-[11px] text-slate-500"><Clock3 className="h-4 w-4 shrink-0" />Ada {eligibleTreatments.length} tindakan layanan lab yang belum dibuatkan order.</p>
+        <p className="flex items-start gap-2 text-[11px] text-slate-500"><Clock3 className="h-4 w-4 shrink-0" />Ada {eligibleTreatments.length} permintaan Dokter yang belum dibuatkan order lab.</p>
       )}
     </div>
   );

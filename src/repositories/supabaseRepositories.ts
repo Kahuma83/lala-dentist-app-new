@@ -4711,6 +4711,8 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
       cancelledAt: row.cancelled_at ?? undefined,
       cancelledBy: row.cancelled_by ?? undefined,
       cancellationReason: row.cancellation_reason ?? undefined,
+      labRequestedAt: row.lab_requested_at ?? null,
+      labRequestedBy: row.lab_requested_by ?? null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
@@ -5051,6 +5053,22 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
     }
 
     return this.mapTreatmentFromDb(data);
+  }
+
+  async requestTreatmentLabOrder(
+    id: string,
+    _currentUserRole?: UserRole,
+    _userBranchId?: string | null,
+    _currentUserId?: string | null
+  ): Promise<TreatmentJob> {
+    ensureSupabaseConnected();
+    const { data, error } = await supabase.rpc("request_treatment_lab_order_secure", {
+      p_treatment_id: id
+    });
+    if (error) throw new Error(`Gagal meminta order laboratorium: ${error.message}`);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error("Gagal meminta order laboratorium: data tindakan tidak ditemukan");
+    return this.mapTreatmentFromDb(row);
   }
 
   async markTreatmentWaitingForLab(

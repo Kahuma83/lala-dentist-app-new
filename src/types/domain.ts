@@ -733,6 +733,8 @@ export interface TreatmentJob {
   cancelledAt?: string;
   cancelledBy?: string;
   cancellationReason?: string;
+  labRequestedAt?: string | null;
+  labRequestedBy?: string | null;
   updatedAt: string;
 
   // Backward compatibility & future phase fields

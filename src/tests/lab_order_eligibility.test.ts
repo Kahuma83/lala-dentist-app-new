@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
+import { TreatmentJobStatus } from "../types/domain";
+import { isLabOrderCandidateService, isPendingLabOrderTreatment } from "../utils/labOrderEligibility";
 
 describe("isLabOrderCandidateService", () => {
   it("allows branch admins to select prosthodontic and denture treatments", () => {
@@ -23,5 +24,37 @@ describe("isLabOrderCandidateService", () => {
       category: "OTHER",
       requiresLab: true
     })).toBe(true);
+  });
+
+  it("shows only requested, eligible treatments without an active order in the matching branch", () => {
+    const treatment = {
+      branchId: "branch-1",
+      labRequestedAt: "2027-03-14T09:00:00.000Z",
+      serviceId: "service-gipal",
+      status: TreatmentJobStatus.DALAM_PROSES
+    };
+    const service = { name: "Insersi GIPAL", category: "PROSTHODONTIC" };
+
+    expect(isPendingLabOrderTreatment(
+      { ...treatment, labRequestedAt: null },
+      service,
+      false,
+      "branch-1"
+    )).toBe(false);
+    expect(isPendingLabOrderTreatment(treatment, service, false, "branch-1")).toBe(true);
+    expect(isPendingLabOrderTreatment(treatment, service, true, "branch-1")).toBe(false);
+    expect(isPendingLabOrderTreatment(treatment, service, false, "branch-2")).toBe(false);
+    expect(isPendingLabOrderTreatment(
+      { ...treatment, status: TreatmentJobStatus.DIBATALKAN },
+      service,
+      false,
+      "branch-1"
+    )).toBe(false);
+    expect(isPendingLabOrderTreatment(
+      { ...treatment, status: TreatmentJobStatus.SELESAI },
+      service,
+      false,
+      "branch-1"
+    )).toBe(false);
   });
 });

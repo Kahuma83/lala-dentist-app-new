@@ -735,6 +735,12 @@ export interface TreatmentRepository {
     currentUserId?: string | null,
     actorData?: { actorId?: string; actorRole?: UserRole; actorNameSnapshot?: string; notes?: string }
   ): Promise<TreatmentJob>;
+  requestTreatmentLabOrder(
+    id: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null,
+    currentUserId?: string | null
+  ): Promise<TreatmentJob>;
   markTreatmentWaitingForLab(
     id: string,
     currentUserRole?: UserRole,
