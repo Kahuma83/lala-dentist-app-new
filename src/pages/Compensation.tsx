@@ -122,6 +122,10 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   const [isDeletingRule, setIsDeletingRule] = useState(false);
   const [accrualToDelete, setAccrualToDelete] = useState<CompensationAccrual | null>(null);
   const [isDeletingAccrual, setIsDeletingAccrual] = useState(false);
+  const [accrualToCorrect, setAccrualToCorrect] = useState<CompensationAccrual | null>(null);
+  const [accrualCorrectionDate, setAccrualCorrectionDate] = useState("");
+  const [accrualCorrectionReason, setAccrualCorrectionReason] = useState("");
+  const [isCorrectingAccrual, setIsCorrectingAccrual] = useState(false);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -553,6 +557,30 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       setErrorMessage(err.message || "Gagal menghapus akrual kompensasi");
     } finally {
       setIsDeletingAccrual(false);
+    }
+  };
+
+  const handleCorrectAccrualDate = async () => {
+    if (!accrualToCorrect || currentUser?.role !== UserRole.SUPER_ADMIN) return;
+    setIsCorrectingAccrual(true);
+    setErrorMessage(null);
+    setFeedbackMessage(null);
+    try {
+      const corrected = await compRepo.correctAccrualDate(
+        accrualToCorrect.id,
+        accrualCorrectionDate,
+        accrualCorrectionReason,
+        currentUser.role
+      );
+      setAccruals((current) => current.map((item) => item.id === corrected.id ? corrected : item));
+      setFeedbackMessage("Periode akrual berhasil dikoreksi dan alasannya tercatat di audit.");
+      setAccrualToCorrect(null);
+      setAccrualCorrectionReason("");
+      await loadData();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Gagal mengoreksi periode akrual.");
+    } finally {
+      setIsCorrectingAccrual(false);
     }
   };
 
@@ -1369,6 +1397,24 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                               Menunggu payroll
                             </span>
                           )}
+                          {currentUser?.role === UserRole.SUPER_ADMIN &&
+                            /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(a.sourceId) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAccrualToCorrect(a);
+                                  setAccrualCorrectionDate(a.accruedAt.slice(0, 10));
+                                  setAccrualCorrectionReason("");
+                                  setErrorMessage(null);
+                                }}
+                                disabled={Boolean(jrn)}
+                                className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                                title={jrn ? "Akrual dengan jurnal tidak dapat dikoreksi" : "Koreksi tanggal akrual"}
+                                aria-label={`Koreksi tanggal akrual ${info.name}`}
+                              >
+                                <Calendar className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           {currentUser?.role === UserRole.SUPER_ADMIN && (
                             <button
                               onClick={() => setAccrualToDelete(a)}
@@ -1930,6 +1976,64 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                 className="px-4 py-2 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
               >
                 {isDeletingAccrual ? "Menghapus..." : "Ya, Hapus Akrual"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {accrualToCorrect && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-100 max-w-md w-full p-6">
+            <div className="w-12 h-12 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center mx-auto mb-4">
+              <Calendar className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-bold text-slate-900 text-center">Koreksi Periode Akrual</h3>
+            <p className="text-xs text-slate-600 text-center mt-2 leading-relaxed">
+              Nominal insentif tetap sama. Tanggal pilihan harus sama dengan tanggal pembayaran sukses terakhir pada invoice terkait.
+              Koreksi ditolak jika akrual sudah masuk payroll atau memiliki jurnal; tanggal dan alasan perubahan disimpan untuk audit.
+            </p>
+            <div className="mt-5 space-y-3">
+              <label className="block text-[11px] font-semibold text-slate-700">
+                Tanggal akrual
+                <input
+                  type="date"
+                  value={accrualCorrectionDate}
+                  onChange={(event) => setAccrualCorrectionDate(event.target.value)}
+                  required
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-2 text-xs"
+                />
+              </label>
+              <label className="block text-[11px] font-semibold text-slate-700">
+                Alasan koreksi
+                <textarea
+                  value={accrualCorrectionReason}
+                  onChange={(event) => setAccrualCorrectionReason(event.target.value)}
+                  minLength={5}
+                  maxLength={500}
+                  required
+                  rows={3}
+                  placeholder="Contoh: Pembayaran diterima 29 November, terlambat dicatat; insentif masuk payroll November."
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-2 text-xs"
+                />
+              </label>
+            </div>
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                disabled={isCorrectingAccrual}
+                onClick={() => setAccrualToCorrect(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isCorrectingAccrual || !accrualCorrectionDate || accrualCorrectionReason.trim().length < 5}
+                onClick={handleCorrectAccrualDate}
+                className="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-xs disabled:opacity-50"
+              >
+                {isCorrectingAccrual ? "Menyimpan..." : "Simpan Koreksi"}
               </button>
             </div>
           </div>
