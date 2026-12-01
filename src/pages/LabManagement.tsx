@@ -20,8 +20,10 @@ import {
   LabOrderPayment,
   LabOrderStatus,
   PaymentMethod,
+  TreatmentJob,
   UserRole
 } from "../types/domain";
+import { getLabPatientDisplayName } from "../utils/labPatientDisplayName";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const rupiah = (amount: number) => `Rp ${Math.max(0, amount).toLocaleString("id-ID")}`;
@@ -48,6 +50,8 @@ export const LabManagement: React.FC = () => {
     branches,
     patients,
     visits,
+    bookings,
+    queueItems,
     treatmentJobs,
     invoices: contextInvoices,
     payments: contextPayments,
@@ -116,13 +120,15 @@ export const LabManagement: React.FC = () => {
     () => new Map(treatmentJobs.map((treatment) => [treatment.id, treatment])),
     [treatmentJobs]
   );
-  const visitById = useMemo(() => new Map(visits.map((visit) => [visit.id, visit])), [visits]);
-  const patientById = useMemo(() => new Map(patients.map((patient) => [patient.id, patient])), [patients]);
   const serviceById = useMemo(() => new Map(services.map((service) => [service.id, service])), [services]);
   const orderTreatmentIds = useMemo(
     () => new Set(orders.filter((order) => order.status !== "CANCELLED").map((order) => order.treatmentJobId)),
     [orders]
   );
+  const getTreatmentPatientName = useCallback((treatment?: TreatmentJob | null) => {
+    if (!treatment) return "Tindakan tidak ditemukan";
+    return getLabPatientDisplayName(treatment, { patients, visits, bookings, queueItems });
+  }, [patients, visits, bookings, queueItems]);
   const eligibleTreatments = useMemo(
     () => treatmentJobs.filter((treatment) => {
       const service = serviceById.get(treatment.serviceId);
@@ -177,16 +183,14 @@ export const LabManagement: React.FC = () => {
     if (!query) return orders;
     return orders.filter((order) => {
       const treatment = treatmentById.get(order.treatmentJobId);
-      const visit = treatment ? visitById.get(treatment.visitId) : null;
-      const patient = visit ? patientById.get(visit.patientId) : null;
       return [
-        patient?.fullName,
+        getTreatmentPatientName(treatment),
         treatment?.serviceNameSnapshot,
         order.labName,
         order.invoiceNumber
       ].some((value) => value?.toLocaleLowerCase("id-ID").includes(query));
     });
-  }, [orders, search, treatmentById, visitById, patientById]);
+  }, [orders, search, treatmentById, getTreatmentPatientName]);
 
   const openNewOrder = () => {
     setActionError(null);
@@ -545,8 +549,6 @@ export const LabManagement: React.FC = () => {
               </tr>
             ) : filteredOrders.map((order) => {
               const treatment = treatmentById.get(order.treatmentJobId);
-              const visit = treatment ? visitById.get(treatment.visitId) : null;
-              const patient = visit ? patientById.get(visit.patientId) : null;
               const totals = paymentTotals(order.id);
               const remainingLab = order.invoiceAmount == null ? null : Math.max(0, order.invoiceAmount - totals.posted);
               const pendingPayments = paymentsForOrder(order.id).filter((payment) => payment.status === "PENDING");
@@ -554,7 +556,7 @@ export const LabManagement: React.FC = () => {
               return (
                 <tr key={order.id} className="align-top hover:bg-slate-50/70">
                   <td className="px-4 py-3">
-                    <p className="font-semibold text-slate-900">{patient?.fullName || "Pasien tidak ditemukan"}</p>
+                    <p className="font-semibold text-slate-900">{getTreatmentPatientName(treatment)}</p>
                     <p className="mt-1 text-[11px] text-slate-600">{treatment?.serviceNameSnapshot || "Tindakan tidak ditemukan"}</p>
                     <p className="mt-1 text-[10px] text-slate-400">{branchName}</p>
                   </td>
@@ -670,9 +672,7 @@ export const LabManagement: React.FC = () => {
               Permintaan Dokter yang akan dibuatkan order lab
               <select value={selectedTreatmentId} onChange={(event) => setSelectedTreatmentId(event.target.value)} required className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal">
                 {eligibleTreatments.map((treatment) => {
-                  const visit = visitById.get(treatment.visitId);
-                  const patient = visit ? patientById.get(visit.patientId) : null;
-                  return <option key={treatment.id} value={treatment.id}>{patient?.fullName || "Pasien"} — {treatment.serviceNameSnapshot}</option>;
+                  return <option key={treatment.id} value={treatment.id}>{getTreatmentPatientName(treatment)} — {treatment.serviceNameSnapshot}</option>;
                 })}
               </select>
             </label>
