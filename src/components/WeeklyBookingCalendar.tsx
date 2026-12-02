@@ -5,7 +5,7 @@ import { getOperationalTimeString } from "../utils/dateUtils";
 import { getBookingDoctorDisplayName } from "../utils/doctorNameUtils";
 import { getPlannedTreatmentDurationMinutes, getPlannedTreatmentSummary } from "../utils/plannedTreatmentUtils";
 import {
-  createBookingCalendarTimeSlots,
+  getBookedBookingCalendarTimeSlots,
   getBookingCalendarSlotKey
 } from "../utils/bookingCalendarGrid";
 
@@ -43,10 +43,9 @@ export const WeeklyBookingCalendar: React.FC<WeeklyBookingCalendarProps> = ({
     [dates, bookingsByDate]
   );
   const timeSlots = useMemo(
-    () => createBookingCalendarTimeSlots(allBookings.map((booking) => ({
-      time: getOperationalTimeString(booking.bookingDateTime),
-      durationMinutes: getPlannedTreatmentDurationMinutes(booking.plannedTreatments || [], 30)
-    }))),
+    () => getBookedBookingCalendarTimeSlots(
+      allBookings.map((booking) => getOperationalTimeString(booking.bookingDateTime))
+    ),
     [allBookings]
   );
   const bookingsBySlot = useMemo(() => {
@@ -143,7 +142,13 @@ export const WeeklyBookingCalendar: React.FC<WeeklyBookingCalendarProps> = ({
           </tr>
         </thead>
         <tbody>
-          {timeSlots.map((time) => {
+          {timeSlots.length === 0 ? (
+            <tr>
+              <td colSpan={dates.length + 1} className="px-4 py-8 text-center text-xs text-slate-500">
+                Tidak ada jadwal booking pada minggu ini.
+              </td>
+            </tr>
+          ) : timeSlots.map((time) => {
             const isHourMark = time.endsWith(":00");
             return (
               <tr key={time}>
@@ -207,7 +212,7 @@ export const WeeklyBookingCalendar: React.FC<WeeklyBookingCalendarProps> = ({
         </tbody>
       </table>
       <p className="sticky left-0 border-t border-slate-200 bg-slate-50 px-3 py-2 text-[10px] text-slate-500">
-        Setiap baris menunjukkan waktu mulai dengan interval 15 menit. Durasi janji mengikuti rencana tindakan; tanpa rencana, durasi default 30 menit.
+        Hanya waktu mulai yang memiliki booking ditampilkan; baris waktu berinterval 15 menit. Durasi janji mengikuti rencana tindakan; tanpa rencana, durasi default 30 menit.
       </p>
     </div>
   );
