@@ -389,6 +389,20 @@ describe("Booking visit referral incentives", () => {
     expect(migration).toContain("updated_draft_payroll_count");
   });
 
+  it("creates missing eligible referral accruals when a booking referral is corrected", () => {
+    const migration = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/migrations/20270314000000_backfill_referral_accrual_on_booking_correction.sql"),
+      "utf8"
+    );
+
+    expect(migration).toContain("CREATE OR REPLACE FUNCTION public.update_booking_referral_and_accrue_missing");
+    expect(migration).toContain("public.transfer_booking_referral_incentives");
+    expect(migration).toContain("public.accrue_visit_staff_incentives");
+    expect(migration).toContain("'STAFF_VISIT_REFERRAL_RP3000_V1'");
+    expect(migration).toContain("'created_referral_accrual_count'");
+    expect(migration).toContain("public.is_super_admin()");
+  });
+
   it("uses the guarded database function to update a referral and transfer accrued incentives", async () => {
     vi.spyOn(supabaseLib, "isSupabaseConfigured", "get").mockReturnValue(true);
     const bookingId = "00000000-0000-4000-8000-000000000001";
@@ -407,6 +421,7 @@ describe("Booking visit referral incentives", () => {
           updated_at: "2026-10-20T00:00:00.000Z"
         },
         transferred_accrual_count: 2,
+        created_referral_accrual_count: 1,
         updated_draft_payroll_count: 1
       },
       error: null
@@ -418,13 +433,14 @@ describe("Booking visit referral incentives", () => {
       UserRole.SUPER_ADMIN
     );
 
-    expect(rpc).toHaveBeenCalledWith("transfer_booking_referral_incentives", {
+    expect(rpc).toHaveBeenCalledWith("update_booking_referral_and_accrue_missing", {
       p_booking_id: bookingId,
       p_referring_staff_id: referringStaffId
     });
     expect(result).toMatchObject({
       booking: { id: bookingId, referringStaffId },
       transferredAccrualCount: 2,
+      createdReferralAccrualCount: 1,
       updatedDraftPayrollCount: 1
     });
   });
