@@ -4751,6 +4751,51 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
     return (data || []).map(this.mapTreatmentFromDb);
   }
 
+  async listTreatmentsWithPaidInvoicesInPeriod(
+    startInclusive: string,
+    endExclusive: string
+  ): Promise<TreatmentJob[]> {
+    ensureSupabaseConnected();
+    const pageSize = 1000;
+    const treatmentIds = new Set<string>();
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("invoice_items")
+        .select("treatment_job_id, invoice:invoices!inner(id)")
+        .not("treatment_job_id", "is", null)
+        .eq("invoice.status", InvoiceStatus.PAID)
+        .gte("invoice.updated_at", startInclusive)
+        .lt("invoice.updated_at", endExclusive)
+        .order("id")
+        .range(offset, offset + pageSize - 1);
+      if (error) {
+        throw new Error(`Gagal memuat tindakan dengan invoice lunas pada periode terpilih: ${error.message}`);
+      }
+
+      (data || []).forEach((row: any) => {
+        if (typeof row.treatment_job_id === "string") treatmentIds.add(row.treatment_job_id);
+      });
+      if (!data || data.length < pageSize) break;
+    }
+
+    const ids = [...treatmentIds];
+    const treatments: TreatmentJob[] = [];
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      const { data, error } = await supabase
+        .from("treatment_jobs")
+        .select("*")
+        .in("id", ids.slice(offset, offset + 500))
+        .in("status", [TreatmentJobStatus.SELESAI, TreatmentJobStatus.DISERAHKAN])
+        .order("created_at", { ascending: false });
+      if (error) {
+        throw new Error(`Gagal memuat tindakan selesai pada periode terpilih: ${error.message}`);
+      }
+      treatments.push(...(data || []).map(this.mapTreatmentFromDb));
+    }
+    return treatments;
+  }
+
   async getTreatmentById(id: string, currentUserRole?: UserRole, userBranchId?: string | null, currentUserId?: string | null): Promise<TreatmentJob | null> {
     ensureSupabaseConnected();
     if (!isValidUUID(id)) return null;
