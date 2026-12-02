@@ -44,7 +44,13 @@ import {
   Pencil
 } from "lucide-react";
 import { normalizeReferralServiceName } from "../utils/referralIncentives";
-import { AccrualPeriod, filterAccrualsByPeriod, formatDateInputValue } from "../utils/accrualPeriodFilter";
+import { getTodayDateString } from "../utils/dateUtils";
+import {
+  AccrualPeriod,
+  filterAccrualsByPeriod,
+  formatDateInputValue,
+  getOperationalMonthUtcRange
+} from "../utils/accrualPeriodFilter";
 import { canCorrectAccrualDate } from "../utils/accrualDateCorrection";
 
 type CompensationRuleType = "PERCENTAGE" | "FIXED_PER_TREATMENT" | "BASE_SALARY" | "TAX_PERCENTAGE";
@@ -117,10 +123,10 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   const [syncProgress, setSyncProgress] = useState<{
     completed: number;
     total: number;
-    refreshing: boolean;
   } | null>(null);
   const [accrualPeriod, setAccrualPeriod] = useState<AccrualPeriod>("MONTH");
   const [accrualPeriodDate, setAccrualPeriodDate] = useState(() => formatDateInputValue(new Date()));
+  const [syncMonth, setSyncMonth] = useState(() => getTodayDateString().slice(0, 7));
 
   const [activeTab, setActiveTab] = useState<"RULES" | "ACCRUALS">("RULES");
   const [showRuleModal, setShowRuleModal] = useState(false);
@@ -601,50 +607,82 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
 
   const handleSyncCompletedTreatmentAccruals = async () => {
     if (currentUser?.role !== UserRole.SUPER_ADMIN || syncingAccruals) return;
+    const syncRange = getOperationalMonthUtcRange(syncMonth);
+    if (!syncRange) {
+      setErrorMessage("Pilih bulan invoice yang valid untuk sinkronisasi.");
+      return;
+    }
     setSyncingAccruals(true);
     setErrorMessage(null);
     setFeedbackMessage(null);
     try {
-      const treatments = await treatmentRepo.listTreatments(currentUser.role, currentUser.branchId, currentUser.doctorId);
-      const completedTreatments = treatments.filter((treatment) =>
-        treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN
+      const completedTreatments = await treatmentRepo.listTreatmentsWithPaidInvoicesInPeriod(
+        syncRange.startInclusive,
+        syncRange.endExclusive
       );
-      let createdCount = 0;
+      const createdAccruals: CompensationAccrual[] = [];
       const failures: string[] = [];
-      setSyncProgress({ completed: 0, total: completedTreatments.length, refreshing: false });
+      setSyncProgress({ completed: 0, total: completedTreatments.length });
       for (let offset = 0; offset < completedTreatments.length; offset += ACCRUAL_SYNC_BATCH_SIZE) {
         const batch = completedTreatments.slice(offset, offset + ACCRUAL_SYNC_BATCH_SIZE);
         const results = await Promise.all(batch.map(async (treatment) => {
           try {
-            return { created: (await compRepo.calculateAndAccrueForTreatment(treatment.id)).length, failure: null };
+            return { accruals: await compRepo.calculateAndAccrueForTreatment(treatment.id), failure: null };
           } catch (err) {
             return {
-              created: 0,
+              accruals: [],
               failure: `${treatment.id}: ${err instanceof Error ? err.message : "kesalahan tidak diketahui"}`
             };
           }
         }));
         for (const result of results) {
-          createdCount += result.created;
+          createdAccruals.push(...result.accruals);
           if (result.failure) failures.push(result.failure);
         }
         setSyncProgress({
           completed: Math.min(offset + batch.length, completedTreatments.length),
-          total: completedTreatments.length,
-          refreshing: false
+          total: completedTreatments.length
         });
       }
 
-      setSyncProgress({
-        completed: completedTreatments.length,
-        total: completedTreatments.length,
-        refreshing: true
+      const treatmentsById = new Map(completedTreatments.map((treatment) => [treatment.id, treatment]));
+      const treatmentsByVisitId = new Map<string, TreatmentJob[]>();
+      completedTreatments.forEach((treatment) => {
+        treatmentsByVisitId.set(treatment.visitId, [
+          ...(treatmentsByVisitId.get(treatment.visitId) || []),
+          treatment
+        ]);
       });
-      await loadData();
+      const newAccruals = createdAccruals.filter((accrual) => !accruals.some((item) => item.id === accrual.id));
+      setAccruals((current) => {
+        const existingIds = new Set(current.map((item) => item.id));
+        return [...newAccruals.filter((item) => !existingIds.has(item.id)), ...current];
+      });
+      setAccrualSourceTreatments((current) => {
+        const next = new Map(current);
+        newAccruals.forEach((accrual) => {
+          const referralSource = accrual.sourceId.match(/^referral:visit:([^:]+)(?::treatment:([^:]+))?$/);
+          const treatment = referralSource?.[2]
+            ? treatmentsById.get(referralSource[2])
+            : referralSource?.[1]
+              ? treatmentsByVisitId.get(referralSource[1]) || []
+              : treatmentsById.get(accrual.sourceId);
+          next.set(accrual.sourceId, Array.isArray(treatment) ? treatment : treatment ? [treatment] : []);
+        });
+        return next;
+      });
+      setAccrualPatientNames((current) => {
+        const next = new Map(current);
+        completedTreatments.forEach((treatment) => {
+          const patient = patients.find((item) => item.id === treatment.patientId);
+          if (patient) next.set(patient.id, patient.fullName || patient.name);
+        });
+        return next;
+      });
       setFeedbackMessage(
-        createdCount > 0
-          ? `${createdCount} akrual kompensasi berhasil disinkronkan dari tindakan selesai dengan invoice lunas.`
-          : `Tidak ada akrual baru dari ${completedTreatments.length} tindakan selesai. Pastikan invoice terkait sudah LUNAS serta aturan kompensasi aktif dan tanggal berlakunya sesuai.`
+        newAccruals.length > 0
+          ? `${newAccruals.length} akrual kompensasi berhasil disinkronkan dari ${completedTreatments.length} tindakan dengan invoice lunas pada bulan yang dipilih.`
+          : `Tidak ada akrual baru dari ${completedTreatments.length} tindakan selesai dengan invoice lunas pada bulan yang dipilih. Pastikan aturan kompensasi aktif dan tanggal berlakunya sesuai.`
       );
       if (failures.length > 0) {
         setErrorMessage(`${failures.length} tindakan gagal disinkronkan. Contoh: ${failures[0]}`);
@@ -1297,24 +1335,36 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
         <>
         <div className="bg-white rounded-xl border border-slate-200/80 shadow-sm overflow-hidden">
           {currentUser?.role === UserRole.SUPER_ADMIN && (
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 p-3 border-b border-slate-100">
-              <p className="text-xs text-slate-500">
-                Sinkronkan kompensasi tindakan yang sudah selesai dan invoice-nya lunas. Akrual yang sudah ada tidak diduplikasi.
-              </p>
+            <div className="flex flex-col gap-3 p-3 border-b border-slate-100 sm:flex-row sm:items-end sm:justify-between">
+              <div className="space-y-2">
+                <p className="text-xs text-slate-500">
+                  Sinkronisasi hanya memeriksa tindakan selesai dengan invoice lunas pada bulan pembayaran yang dipilih. Akrual yang sudah ada tidak diduplikasi.
+                </p>
+                <label className="flex w-fit flex-col gap-1 text-[11px] font-semibold text-slate-600">
+                  Bulan invoice dibayar
+                  <input
+                    type="month"
+                    value={syncMonth}
+                    onChange={(event) => {
+                      if (event.target.value) setSyncMonth(event.target.value);
+                    }}
+                    disabled={syncingAccruals}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700 disabled:bg-slate-100"
+                  />
+                </label>
+              </div>
               <button
                 type="button"
                 onClick={handleSyncCompletedTreatmentAccruals}
-                disabled={syncingAccruals}
+                disabled={syncingAccruals || !getOperationalMonthUtcRange(syncMonth)}
                 className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingAccruals ? "animate-spin" : ""}`} />
                 {syncingAccruals
-                  ? syncProgress?.refreshing
-                    ? "Memuat ulang akrual..."
-                    : syncProgress
-                      ? `Sinkron ${syncProgress.completed}/${syncProgress.total}...`
-                      : "Menyiapkan sinkronisasi..."
-                  : "Sinkronkan Tindakan Lunas"}
+                  ? syncProgress
+                    ? `Sinkron ${syncProgress.completed}/${syncProgress.total}...`
+                    : "Menyiapkan sinkronisasi..."
+                  : "Sinkronkan Bulan Dipilih"}
               </button>
             </div>
           )}

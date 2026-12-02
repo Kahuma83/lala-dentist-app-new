@@ -3847,6 +3847,34 @@ export class MockTreatmentRepository implements TreatmentRepository {
     return list.map((t) => ({ ...t }));
   }
 
+  async listTreatmentsWithPaidInvoicesInPeriod(
+    startInclusive: string,
+    endExclusive: string
+  ): Promise<TreatmentJob[]> {
+    const start = Date.parse(startInclusive);
+    const end = Date.parse(endExclusive);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
+      throw new Error("Rentang bulan sinkronisasi tidak valid.");
+    }
+
+    const paidInvoiceIds = new Set(db.invoices
+      .filter((invoice) => {
+        const updatedAt = Date.parse(invoice.updatedAt);
+        return invoice.status === InvoiceStatus.PAID && updatedAt >= start && updatedAt < end;
+      })
+      .map((invoice) => invoice.id));
+    const treatmentIds = new Set(db.invoiceItems.flatMap((item) =>
+      item.treatmentJobId && paidInvoiceIds.has(item.invoiceId) ? [item.treatmentJobId] : []
+    ));
+
+    return db.treatmentJobs
+      .filter((treatment) =>
+        treatmentIds.has(treatment.id) &&
+        (treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN)
+      )
+      .map((treatment) => ({ ...treatment }));
+  }
+
   async getTreatmentById(
     id: string,
     currentUserRole?: UserRole,

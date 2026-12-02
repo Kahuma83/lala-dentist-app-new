@@ -678,6 +678,10 @@ export interface TreatmentRepository {
     userBranchId?: string | null,
     currentUserId?: string | null
   ): Promise<TreatmentJob[]>;
+  listTreatmentsWithPaidInvoicesInPeriod(
+    startInclusive: string,
+    endExclusive: string
+  ): Promise<TreatmentJob[]>;
   getTreatmentById(
     id: string,
     currentUserRole?: UserRole,

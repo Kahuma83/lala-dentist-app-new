@@ -6,6 +6,22 @@ export const formatDateInputValue = (date: Date) => [
   String(date.getDate()).padStart(2, "0")
 ].join("-");
 
+export function getOperationalMonthUtcRange(monthValue: string): {
+  startInclusive: string;
+  endExclusive: string;
+} | null {
+  const match = monthValue.match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const jakartaOffsetMilliseconds = 7 * 60 * 60 * 1000;
+  return {
+    startInclusive: new Date(Date.UTC(year, month - 1, 1) - jakartaOffsetMilliseconds).toISOString(),
+    endExclusive: new Date(Date.UTC(year, month, 1) - jakartaOffsetMilliseconds).toISOString()
+  };
+}
+
 export function filterAccrualsByPeriod<T extends { accruedAt: string }>(
   accruals: T[],
   period: AccrualPeriod,
