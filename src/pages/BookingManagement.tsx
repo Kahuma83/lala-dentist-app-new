@@ -62,6 +62,7 @@ import { getPatientMedicalRecordNumber } from "../utils/rmUtils";
 import { buildDailyAgendaRows, downloadDailyAgendaPdf } from "../utils/dailyAgendaPdf";
 import { getCheckInCancellationBlockReason } from "../utils/bookingCancellation";
 import { WalkInBookingDemo } from "../components/WalkInBookingDemo";
+import { WeeklyBookingCalendar } from "../components/WeeklyBookingCalendar";
 import { getBookingDoctorDisplayName } from "../utils/doctorNameUtils";
 import { limitBookingPatientSearchResults } from "../utils/bookingPatientSearch";
 
@@ -2340,177 +2341,18 @@ export const BookingManagement: React.FC = () => {
       )}
 
       {viewMode === "calendar" ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-7 gap-3" id="patient-week-calendar">
-          {calendarDates.map((date) => {
-            const dayBookings = calendarBookingsByDate.get(date) || [];
-            const isToday = date === getTodayDateString();
-            return (
-              <section key={date} className={`min-h-[360px] bg-white rounded-2xl border shadow-sm overflow-hidden flex flex-col transition-all hover:-translate-y-0.5 hover:shadow-md ${isToday ? "border-slate-200 ring-1 ring-slate-100" : "border-slate-200"}`}>
-                <header
-                  className="relative overflow-hidden border-b border-slate-200 px-3.5 py-2"
-                  style={{
-                    backgroundImage: "linear-gradient(90deg, #916b1c 0%, #ebd4a8 34%, #e1b951 68%, #916b1c 100%)"
-                  }}
-                >
-                  <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none">
-                    <div className="absolute inset-0 opacity-40">
-                      <svg className="h-full w-full" viewBox="0 0 1000 80" fill="none" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none">
-                        <path d="M-100,60 C150,-10 350,90 550,20 C750,-50 850,100 1150,40" stroke={`url(#silkWhiteGradient-${date})`} strokeWidth="2.5" fill="none" />
-                        <path d="M-50,70 C200,10 400,100 600,30 C800,-40 900,110 1200,50" stroke={`url(#silkWhiteGradient-${date})`} strokeWidth="1" fill="none" />
-                        <defs>
-                          <linearGradient id={`silkWhiteGradient-${date}`} x1="0" y1="0" x2="1" y2="0">
-                            <stop offset="0%" stopColor="#ffffff" stopOpacity="0.1" />
-                            <stop offset="50%" stopColor="#ffffff" stopOpacity="0.6" />
-                            <stop offset="100%" stopColor="#ffffff" stopOpacity="0.1" />
-                          </linearGradient>
-                        </defs>
-                      </svg>
-                    </div>
-                    <div className="absolute left-1/3 top-0 bottom-0 w-1/4 -skew-x-12 bg-gradient-to-r from-transparent via-white/15 to-transparent" />
-                  </div>
-                  <div className="relative z-10 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <div
-                        className={`relative flex h-10 w-10 shrink-0 flex-col items-center justify-center overflow-hidden rounded-xl border border-white/60 shadow-sm ${isToday ? "bg-white/25 text-white" : "bg-white/50 text-[#5d451d]"}`}
-                      >
-                        <span className="text-[9px] font-extrabold uppercase leading-none tracking-wide">{formatCalendarDate(date, { weekday: "short" })}</span>
-                        <span className="mt-0.5 text-sm font-extrabold leading-none">{formatCalendarDate(date, { day: "numeric" })}</span>
-                      </div>
-                      <div>
-                        <div className="text-xs font-extrabold leading-tight tracking-tight text-white drop-shadow-sm">{formatCalendarDate(date, { weekday: "long" })}</div>
-                        <div className="mt-0 text-[10px] font-semibold leading-tight text-white/90 drop-shadow-sm">{formatCalendarDate(date, { month: "long", year: "numeric" })}</div>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleDownloadDailyAgendaPdf(date)}
-                        disabled={agendaPdfDate !== null}
-                        aria-label={`Unduh agenda PDF ${formatCalendarDate(date, { weekday: "long", day: "numeric", month: "long" })}`}
-                        title={agendaPdfDate === date ? "Menyiapkan PDF..." : "Unduh agenda PDF"}
-                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/70 bg-white/80 text-[#76551a] shadow-sm transition-all hover:border-white hover:bg-white hover:text-[#4f3811] disabled:cursor-wait disabled:opacity-70"
-                      >
-                        {agendaPdfDate === date
-                          ? <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          : <Download className="w-3.5 h-3.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenNewBooking(date)}
-                        aria-label={`Tambah jadwal ${formatCalendarDate(date, { weekday: "long", day: "numeric", month: "long" })}`}
-                        title="Tambah jadwal"
-                        className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/70 bg-white/80 text-[#76551a] shadow-sm transition-all hover:border-white hover:bg-white hover:text-[#4f3811]"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="relative z-10 mt-1.5 flex items-center justify-between">
-                    <span className="text-[10px] font-bold leading-tight text-white drop-shadow-sm">
-                      {dayBookings.length === 1 ? "1 jadwal" : `${dayBookings.length} jadwal`}
-                    </span>
-                    <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${dayBookings.length ? "border border-white/70 bg-white/75 text-[#5d451d]" : "text-white/85"}`}>
-                      {dayBookings.length ? "Terisi" : "Kosong"}
-                    </span>
-                  </div>
-                </header>
-                <div className="flex-1 space-y-2 p-2.5 max-h-[520px] overflow-y-auto">
-                  {dayBookings.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => handleOpenNewBooking(date)}
-                      className="group flex min-h-44 w-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-3 text-center transition-colors hover:border-emerald-300 hover:bg-emerald-50/50"
-                    >
-                      <span className="mb-2 flex h-9 w-9 items-center justify-center rounded-full bg-white border border-slate-200 text-slate-400 group-hover:border-emerald-200 group-hover:text-emerald-700">
-                        <Plus className="h-4 w-4" />
-                      </span>
-                      <span className="text-[11px] font-semibold text-slate-500 group-hover:text-emerald-800">Belum ada jadwal</span>
-                      <span className="mt-1 text-[10px] text-slate-400">Tambah kunjungan pasien</span>
-                    </button>
-                  ) : dayBookings.map((booking) => {
-                    const isCompleted = booking.status === BookingStatus.COMPLETED || completedBookingIds.has(booking.id);
-                    const isCheckedIn = checkedInBookingIds.has(booking.id);
-                    const source = booking.source || booking.channel;
-                    const sourceLabel = source === BookingSource.PATIENT_PORTAL || source === BookingSource.ANDROID
-                      ? "Online"
-                      : source === BookingSource.WHATSAPP
-                        ? "WhatsApp"
-                        : source === BookingSource.WALK_IN
-                          ? "Walk-In"
-                          : "Meja resepsionis";
-                    const statusLabel = booking.status === BookingStatus.RESCHEDULED
-                      ? "Jadwal ulang"
-                      : booking.status === BookingStatus.CANCELLED
-                        ? "Dibatalkan"
-                        : isCompleted
-                          ? "Selesai"
-                          : isCheckedIn
-                            ? "Check-In"
-                            : booking.status === BookingStatus.CONFIRMED
-                              ? "Dikonfirmasi"
-                              : "Terjadwal";
-                    const statusStyle = booking.status === BookingStatus.CANCELLED
-                      ? "bg-rose-50 text-rose-700 border-rose-100"
-                      : booking.status === BookingStatus.RESCHEDULED
-                        ? "bg-slate-100 text-slate-600 border-slate-200"
-                        : isCompleted
-                          ? "bg-emerald-50 text-emerald-700 border-emerald-100"
-                          : isCheckedIn
-                            ? "bg-violet-50 text-violet-700 border-violet-100"
-                            : booking.status === BookingStatus.CONFIRMED
-                              ? "bg-sky-50 text-sky-700 border-sky-100"
-                              : "bg-amber-50 text-amber-800 border-amber-100";
-                    const cardAccent = booking.status === BookingStatus.CANCELLED
-                      ? "before:bg-rose-400"
-                      : booking.status === BookingStatus.RESCHEDULED
-                        ? "before:bg-slate-300"
-                        : isCompleted
-                          ? "before:bg-emerald-500"
-                          : isCheckedIn
-                            ? "before:bg-violet-500"
-                            : booking.status === BookingStatus.CONFIRMED
-                              ? "before:bg-sky-500"
-                              : "before:bg-amber-400";
-                    return (
-                      <button
-                        key={booking.id}
-                        type="button"
-                        onClick={() => setSelectedBooking(booking)}
-                        className={`group relative w-full overflow-hidden rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all before:absolute before:inset-y-0 before:left-0 before:w-[3px] ${cardAccent} hover:border-emerald-200 hover:bg-slate-50/50 hover:shadow-sm`}
-                      >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-extrabold leading-4 text-slate-900">
-                            <Clock className="h-3 w-3 text-slate-400" aria-hidden="true" />
-                            {getOperationalTimeString(booking.bookingDateTime)}
-                          </span>
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-                          <span className="min-w-0 flex-1 truncate text-xs font-bold leading-4 text-slate-800">
-                            {booking.patientNameSnapshot || "Pasien"}
-                          </span>
-                          <span className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold leading-none ${statusStyle}`}>{statusLabel}</span>
-                        </div>
-                        <div className="mt-1 flex min-w-0 items-center gap-1.5 pl-[18px] text-[10px] leading-3.5 text-slate-500">
-                          <Stethoscope className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
-                          <span className="truncate">{getBookingDoctorDisplayName(booking, doctorsList)}</span>
-                          {booking.plannedTreatments && booking.plannedTreatments.length > 0 && (
-                            <>
-                              <span className="shrink-0 text-slate-300">·</span>
-                              <span className="min-w-0 truncate text-slate-400">{getPlannedTreatmentSummary(booking.plannedTreatments)}</span>
-                            </>
-                          )}
-                        </div>
-                        <div className="mt-1 flex min-w-0 items-center justify-between gap-2 pl-[18px] text-[9px] leading-3 text-slate-400">
-                          <span className="truncate">{sourceLabel}</span>
-                          <span className="shrink-0 truncate">{booking.branchNameSnapshot || ""}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })}
-        </div>
+        <WeeklyBookingCalendar
+          dates={calendarDates}
+          bookingsByDate={calendarBookingsByDate}
+          doctors={doctorsList}
+          today={getTodayDateString()}
+          completedBookingIds={completedBookingIds}
+          checkedInBookingIds={checkedInBookingIds}
+          agendaPdfDate={agendaPdfDate}
+          onSelectBooking={setSelectedBooking}
+          onDownloadAgenda={(date) => void handleDownloadDailyAgendaPdf(date)}
+          onAddBooking={handleOpenNewBooking}
+        />
       ) : (
       /* Bookings List */
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
