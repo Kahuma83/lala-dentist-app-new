@@ -2126,6 +2126,7 @@ export class MockBookingRepository implements BookingRepository {
   ): Promise<{
     booking: Booking;
     transferredAccrualCount: number;
+    createdReferralAccrualCount: number;
     updatedDraftPayrollCount: number;
   }> {
     if (currentUserRole !== UserRole.SUPER_ADMIN) {
@@ -2135,7 +2136,12 @@ export class MockBookingRepository implements BookingRepository {
     const booking = db.bookings.find((item) => item.id === bookingId);
     if (!booking) throw new Error("Booking tidak ditemukan.");
     if (referringStaffId === booking.referringStaffId) {
-      return { booking: { ...booking }, transferredAccrualCount: 0, updatedDraftPayrollCount: 0 };
+      return {
+        booking: { ...booking },
+        transferredAccrualCount: 0,
+        createdReferralAccrualCount: 0,
+        updatedDraftPayrollCount: 0
+      };
     }
 
     const targetStaff = referringStaffId
@@ -2312,6 +2318,7 @@ export class MockBookingRepository implements BookingRepository {
     return {
       booking: { ...booking },
       transferredAccrualCount: accruals.length,
+      createdReferralAccrualCount: 0,
       updatedDraftPayrollCount: affectedPayrollIds.size
     };
   }

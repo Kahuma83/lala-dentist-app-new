@@ -3297,6 +3297,7 @@ export class SupabaseBookingRepository implements BookingRepository {
   ): Promise<{
     booking: Booking;
     transferredAccrualCount: number;
+    createdReferralAccrualCount: number;
     updatedDraftPayrollCount: number;
   }> {
     ensureSupabaseConnected();
@@ -3307,7 +3308,7 @@ export class SupabaseBookingRepository implements BookingRepository {
       throw new Error("ID booking atau staf referral tidak valid.");
     }
 
-    const { data, error } = await supabase.rpc("transfer_booking_referral_incentives", {
+    const { data, error } = await supabase.rpc("update_booking_referral_and_accrue_missing", {
       p_booking_id: bookingId,
       p_referring_staff_id: referringStaffId
     });
@@ -3327,6 +3328,7 @@ export class SupabaseBookingRepository implements BookingRepository {
     return {
       booking,
       transferredAccrualCount: result.transferred_accrual_count,
+      createdReferralAccrualCount: result.created_referral_accrual_count,
       updatedDraftPayrollCount: result.updated_draft_payroll_count
     };
   }
@@ -3334,6 +3336,7 @@ export class SupabaseBookingRepository implements BookingRepository {
   private isBookingReferralTransferResult(value: unknown): value is {
     booking_data: Record<string, unknown>;
     transferred_accrual_count: number;
+    created_referral_accrual_count: number;
     updated_draft_payroll_count: number;
   } {
     if (!value || typeof value !== "object") return false;
@@ -3341,6 +3344,8 @@ export class SupabaseBookingRepository implements BookingRepository {
     return !!row.booking_data &&
       typeof row.transferred_accrual_count === "number" &&
       Number.isInteger(row.transferred_accrual_count) &&
+      typeof row.created_referral_accrual_count === "number" &&
+      Number.isInteger(row.created_referral_accrual_count) &&
       typeof row.updated_draft_payroll_count === "number" &&
       Number.isInteger(row.updated_draft_payroll_count);
   }

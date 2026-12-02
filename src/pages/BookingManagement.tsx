@@ -1515,10 +1515,21 @@ export const BookingManagement: React.FC = () => {
       setSelectedBooking(updatedBooking);
       setIsEditingBookingReferral(false);
       setBookingReferralError(null);
+      const referralUpdateMessages: string[] = [];
+      if (result.transferredAccrualCount > 0) {
+        referralUpdateMessages.push(
+          `${result.transferredAccrualCount} insentif dipindahkan ke staf baru${result.updatedDraftPayrollCount > 0 ? ` dan ${result.updatedDraftPayrollCount} payroll Draft diperbarui` : ""}`
+        );
+      }
+      if (result.createdReferralAccrualCount > 0) {
+        referralUpdateMessages.push(
+          `${result.createdReferralAccrualCount} insentif referral baru dicatat`
+        );
+      }
       setBookingReferralSuccess(
-        result.transferredAccrualCount > 0
-          ? `${result.transferredAccrualCount} insentif dipindahkan ke staf baru${result.updatedDraftPayrollCount > 0 ? ` dan ${result.updatedDraftPayrollCount} payroll Draft diperbarui` : ""}.`
-          : "Referral berhasil diperbarui. Insentif yang belum tercatat akan menggunakan referral ini."
+        referralUpdateMessages.length > 0
+          ? `${referralUpdateMessages.join("; ")}.`
+          : "Referral berhasil diperbarui. Insentif baru hanya dicatat jika semua invoice kunjungan lunas dan semua tindakan selesai atau diserahkan."
       );
     } catch (error) {
       console.error("Gagal memperbarui referral booking:", error);

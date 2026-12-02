@@ -449,6 +449,7 @@ export interface BookingRepository {
   ): Promise<{
     booking: Booking;
     transferredAccrualCount: number;
+    createdReferralAccrualCount: number;
     updatedDraftPayrollCount: number;
   }>;
   getBookings(currentUserRole?: UserRole, userBranchId?: string | null): Promise<Booking[]>;
