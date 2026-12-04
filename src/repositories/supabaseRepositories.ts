@@ -6202,6 +6202,11 @@ export class SupabasePaymentRepository implements PaymentRepository {
       reversalReason: row.reversal_reason ?? undefined,
       reversedAt: row.reversed_at ?? undefined,
       reversedBy: row.reversed_by ?? undefined,
+      previousPaymentMethod: row.method_corrected_from as PaymentMethod | undefined,
+      previousReferenceNumber: row.previous_reference_number ?? undefined,
+      methodCorrectionReason: row.method_correction_reason ?? undefined,
+      methodCorrectedAt: row.method_corrected_at ?? undefined,
+      methodCorrectedBy: row.method_corrected_by ?? undefined,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
@@ -6400,7 +6405,6 @@ export class SupabasePaymentRepository implements PaymentRepository {
     currentUserRole?: UserRole,
     _userBranchId?: string | null
   ): Promise<PaymentTransaction> {
-    ensureSupabaseConnected();
     if (currentUserRole && currentUserRole !== UserRole.SUPER_ADMIN && currentUserRole !== UserRole.BRANCH_ADMIN) {
       throw new Error("Akses ditolak: Hanya Admin yang dapat membatalkan pembayaran");
     }
@@ -6414,10 +6418,15 @@ export class SupabasePaymentRepository implements PaymentRepository {
       if (!isValidUUID(id)) {
         throw new Error("Pembayaran tidak dapat dibatalkan: ID transaksi tidak valid.");
       }
-      const { data, error } = await supabase.rpc("reverse_invoice_payment_atomic", {
+      const { data, error } = await supabase.rpc("reverse_invoice_payment_with_correction_atomic", {
         p_payment_id: id,
         p_reason: cleanReason
       });
+      if (error?.code === "PGRST202") {
+        throw new Error(
+          "Alur pembatalan pembayaran belum diperbarui di server. Terapkan migration 20270317000000_correct_invoice_payment_method.sql, lalu muat ulang halaman."
+        );
+      }
       if (error) throw new Error(`Gagal membatalkan pembayaran: ${error.message}`);
       const paymentRow = Array.isArray(data) ? data[0] : data;
       if (!paymentRow?.id) {
@@ -6465,6 +6474,99 @@ export class SupabasePaymentRepository implements PaymentRepository {
     this.saveFallbackPayments(payments);
     this.saveFallbackInvoices(invoices);
     return { ...payment };
+  }
+
+  async correctPaymentMethod(
+    id: string,
+    paymentMethod: PaymentMethod,
+    referenceNumber: string | undefined,
+    reason: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<PaymentTransaction> {
+    if (
+      currentUserRole &&
+      currentUserRole !== UserRole.SUPER_ADMIN &&
+      currentUserRole !== UserRole.BRANCH_ADMIN
+    ) {
+      throw new Error("Akses ditolak: Hanya Admin yang dapat mengoreksi metode pembayaran.");
+    }
+
+    const cleanReason = reason.trim();
+    const cleanReference = referenceNumber?.trim() || undefined;
+    if (cleanReason.length < 5 || cleanReason.length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+    if (cleanReference && cleanReference.length > 100) {
+      throw new Error("Nomor referensi maksimal 100 karakter.");
+    }
+
+    if (!useRepositoryTestFallbacks()) {
+      ensureSupabaseConnected();
+      if (!isValidUUID(id)) {
+        throw new Error("Pembayaran tidak dapat dikoreksi: ID transaksi tidak valid.");
+      }
+      const { data, error } = await supabase.rpc("correct_invoice_payment_method_atomic", {
+        p_payment_id: id,
+        p_new_payment_method: paymentMethod,
+        p_new_reference_number: cleanReference || null,
+        p_reason: cleanReason
+      });
+      if (error) {
+        if (error.code === "PGRST202") {
+          throw new Error(
+            "Fitur koreksi metode pembayaran belum tersedia di server. Terapkan migration 20270317000000_correct_invoice_payment_method.sql, lalu muat ulang halaman."
+          );
+        }
+        throw new Error(`Gagal mengoreksi metode pembayaran: ${error.message}`);
+      }
+      const paymentRow = Array.isArray(data) ? data[0] : data;
+      if (!paymentRow?.id) {
+        throw new Error("Supabase tidak mengembalikan pembayaran yang telah dikoreksi.");
+      }
+      return this.mapPaymentFromDb(paymentRow);
+    }
+
+    const payments = this.getFallbackPayments();
+    const payment = payments.find((item) => item.id === id);
+    if (!payment) throw new Error("Transaksi pembayaran tidak ditemukan.");
+    if (payment.status !== "SUCCESS") {
+      throw new Error("Hanya pembayaran berstatus SUCCESS yang dapat dikoreksi.");
+    }
+    if (payment.previousPaymentMethod) {
+      if (
+        payment.paymentMethod === paymentMethod &&
+        payment.referenceNumber === cleanReference &&
+        payment.methodCorrectionReason === cleanReason
+      ) {
+        return { ...payment };
+      }
+      throw new Error("Metode pembayaran transaksi ini sudah pernah dikoreksi.");
+    }
+    if (payment.paymentMethod === paymentMethod) {
+      throw new Error("Metode pembayaran baru sama dengan metode saat ini.");
+    }
+
+    const invoice = this.getFallbackInvoices().find((item) => item.id === payment.invoiceId);
+    if (!invoice) throw new Error("Invoice pembayaran tidak ditemukan.");
+    if (currentUserRole === UserRole.BRANCH_ADMIN && userBranchId && invoice.branchId !== userBranchId) {
+      throw new Error("Branch Admin tidak dapat mengoreksi pembayaran cabang lain.");
+    }
+
+    const now = AppClock.nowISO();
+    const corrected: PaymentTransaction = {
+      ...payment,
+      paymentMethod,
+      referenceNumber: cleanReference,
+      previousPaymentMethod: payment.paymentMethod,
+      previousReferenceNumber: payment.referenceNumber,
+      methodCorrectionReason: cleanReason,
+      methodCorrectedAt: now,
+      methodCorrectedBy: "local-admin",
+      updatedAt: now
+    };
+    this.saveFallbackPayments(payments.map((item) => item.id === id ? corrected : item));
+    return { ...corrected };
   }
 }
 

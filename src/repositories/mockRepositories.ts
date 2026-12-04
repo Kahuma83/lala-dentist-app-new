@@ -5531,6 +5531,7 @@ export class MockPaymentRepository implements PaymentRepository {
       journal.sourceType === JournalSourceType.PAYMENT && journal.sourceId === pmt.id
     );
     let reversalJournal: JournalEntry | null = null;
+    const correctionReversals: JournalEntry[] = [];
     if (paymentJournal?.status === JournalStatus.POSTED) {
       if (db.journals.some((journal: JournalEntry) => journal.reversalOfJournalId === paymentJournal.id)) {
         throw new Error("Jurnal pembayaran sudah memiliki jurnal pembalik.");
@@ -5572,6 +5573,42 @@ export class MockPaymentRepository implements PaymentRepository {
         reversalReason: cleanReason,
         updatedAt: now
       };
+
+      const correctionJournals = db.journals.filter((journal: JournalEntry) =>
+        journal.correctsJournalId === paymentJournal.id && journal.status === JournalStatus.POSTED
+      );
+      for (const correction of correctionJournals) {
+        const correctionReversalId = `journal-reversal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const correctionLines: JournalLine[] = correction.lines.map((line, index) => ({
+          id: `${correctionReversalId}-line-${index + 1}`,
+          journalEntryId: correctionReversalId,
+          accountId: line.accountId,
+          branchId: correction.branchId,
+          debit: line.credit,
+          credit: line.debit,
+          description: line.description ? `Pembalik: ${line.description}` : "Pembalik jurnal koreksi"
+        }));
+        correctionReversals.push({
+          id: correctionReversalId,
+          journalNumber: `JRN-REV-${correctionReversalId}`,
+          journalDate: reversalDate,
+          branchId: correction.branchId,
+          description: `Pembalik ${correction.journalNumber}: ${cleanReason}`,
+          sourceType: JournalSourceType.REVERSAL,
+          sourceId: correction.id,
+          status: JournalStatus.POSTED,
+          totalDebit: correction.totalCredit,
+          totalCredit: correction.totalDebit,
+          lines: correctionLines,
+          createdBy: reversedBy,
+          createdAt: now,
+          postedAt: now,
+          postedBy: reversedBy,
+          reversalOfJournalId: correction.id,
+          reversalReason: cleanReason,
+          updatedAt: now
+        });
+      }
     }
 
     pmt.status = "REFUNDED";
@@ -5596,8 +5633,169 @@ export class MockPaymentRepository implements PaymentRepository {
       db.journals = db.journals.filter((journal: JournalEntry) => journal.id !== paymentJournal.id);
     }
     if (reversalJournal) db.journals.push(reversalJournal);
+    db.journals.push(...correctionReversals);
     db.saveToStorage();
     return { ...pmt };
+  }
+
+  async correctPaymentMethod(
+    id: string,
+    paymentMethod: PaymentMethod,
+    referenceNumber: string | undefined,
+    reason: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<PaymentTransaction> {
+    if (currentUserRole && currentUserRole !== UserRole.SUPER_ADMIN && currentUserRole !== UserRole.BRANCH_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Admin yang dapat mengoreksi metode pembayaran.");
+    }
+    const cleanReason = reason.trim();
+    const cleanReference = referenceNumber?.trim() || undefined;
+    if (cleanReason.length < 5 || cleanReason.length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+    if (cleanReference && cleanReference.length > 100) {
+      throw new Error("Nomor referensi maksimal 100 karakter.");
+    }
+
+    const payment = db.payments.find((item: PaymentTransaction) => item.id === id);
+    if (!payment) throw new Error("Transaksi pembayaran tidak ditemukan.");
+    if (payment.status !== "SUCCESS") {
+      throw new Error("Hanya pembayaran berstatus SUCCESS yang dapat dikoreksi.");
+    }
+    if (payment.previousPaymentMethod) {
+      if (
+        payment.paymentMethod === paymentMethod &&
+        payment.referenceNumber === cleanReference &&
+        payment.methodCorrectionReason === cleanReason
+      ) {
+        return { ...payment };
+      }
+      throw new Error("Metode pembayaran transaksi ini sudah pernah dikoreksi.");
+    }
+    if (payment.paymentMethod === paymentMethod) {
+      throw new Error("Metode pembayaran baru sama dengan metode saat ini.");
+    }
+
+    const invoice = db.invoices.find((item: Invoice) => item.id === payment.invoiceId);
+    if (!invoice) throw new Error("Invoice pembayaran tidak ditemukan.");
+    if (currentUserRole === UserRole.BRANCH_ADMIN && userBranchId && invoice.branchId !== userBranchId) {
+      throw new Error("Branch Admin tidak dapat mengoreksi pembayaran cabang lain.");
+    }
+
+    const now = AppClock.nowISO();
+    const paymentJournal = db.journals.find((journal: JournalEntry) =>
+      journal.sourceType === JournalSourceType.PAYMENT && journal.sourceId === payment.id
+    );
+    if (paymentJournal?.status === JournalStatus.POSTED) {
+      if (
+        db.journals.some((journal: JournalEntry) =>
+          journal.reversalOfJournalId === paymentJournal.id || journal.correctsJournalId === paymentJournal.id
+        )
+      ) {
+        throw new Error("Jurnal pembayaran sudah pernah dibalik atau dikoreksi.");
+      }
+      const oldAssetLine = paymentJournal.lines.find((line) => {
+        const account = db.accounts.find((item: ChartOfAccount) => item.id === line.accountId);
+        return account?.accountType === AccountType.ASSET
+          && [AccountCategory.CASH, AccountCategory.BANK].includes(account.accountCategory)
+          && line.debit === payment.amount
+          && line.credit === 0;
+      });
+      if (!oldAssetLine || paymentJournal.lines.length !== 2) {
+        throw new Error("Jurnal pembayaran bukan jurnal kas/bank standar; koreksi otomatis tidak dapat dilanjutkan.");
+      }
+
+      const targetCodes = paymentMethod === PaymentMethod.CASH
+        ? ["1000"]
+        : paymentMethod === PaymentMethod.QRIS
+          ? ["1010", "1015"]
+          : ["1010", "1020"];
+      const newAccount = db.accounts.find((account: ChartOfAccount) =>
+        account.isActive
+        && account.accountType === AccountType.ASSET
+        && account.accountCategory === (paymentMethod === PaymentMethod.CASH ? AccountCategory.CASH : AccountCategory.BANK)
+        && targetCodes.includes(account.code)
+      );
+      if (!newAccount) throw new Error("Akun tujuan koreksi tidak ditemukan atau tidak aktif.");
+
+      if (newAccount.id !== oldAssetLine.accountId) {
+        const journalId = `payment-method-correction-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const correctionJournal: JournalEntry = {
+          id: journalId,
+          journalNumber: `JRN-PAY-COR-${Date.now()}`,
+          journalDate: paymentJournal.journalDate,
+          branchId: paymentJournal.branchId,
+          description: `Koreksi metode pembayaran ${payment.paymentMethod} ke ${paymentMethod}: ${cleanReason}`,
+          sourceType: JournalSourceType.ADJUSTMENT,
+          sourceId: `PAYMENT-METHOD-CORRECTION:${payment.id}`,
+          paymentMethod,
+          status: JournalStatus.POSTED,
+          totalDebit: payment.amount,
+          totalCredit: payment.amount,
+          lines: [
+            {
+              id: `${journalId}-line-1`,
+              journalEntryId: journalId,
+              accountId: newAccount.id,
+              branchId: paymentJournal.branchId,
+              debit: payment.amount,
+              credit: 0,
+              description: `Pemindahan saldo ke ${newAccount.name}`
+            },
+            {
+              id: `${journalId}-line-2`,
+              journalEntryId: journalId,
+              accountId: oldAssetLine.accountId,
+              branchId: paymentJournal.branchId,
+              debit: 0,
+              credit: payment.amount,
+              description: "Pemindahan saldo dari akun metode sebelumnya"
+            }
+          ],
+          createdBy: "local-admin",
+          createdAt: now,
+          postedAt: now,
+          postedBy: "local-admin",
+          correctsJournalId: paymentJournal.id,
+          correctionReason: cleanReason,
+          updatedAt: now
+        };
+        db.journals.push(correctionJournal);
+      }
+    } else if (paymentJournal?.status === JournalStatus.DRAFT) {
+      const targetCodes = paymentMethod === PaymentMethod.CASH
+        ? ["1000"]
+        : paymentMethod === PaymentMethod.QRIS
+          ? ["1010", "1015"]
+          : ["1010", "1020"];
+      const newAccount = db.accounts.find((account: ChartOfAccount) =>
+        account.isActive
+        && account.accountType === AccountType.ASSET
+        && account.accountCategory === (paymentMethod === PaymentMethod.CASH ? AccountCategory.CASH : AccountCategory.BANK)
+        && targetCodes.includes(account.code)
+      );
+      if (!newAccount) throw new Error("Akun tujuan koreksi tidak ditemukan atau tidak aktif.");
+      const assetLine = paymentJournal.lines.find((line) => {
+        const account = db.accounts.find((item: ChartOfAccount) => item.id === line.accountId);
+        return account?.accountType === AccountType.ASSET
+          && [AccountCategory.CASH, AccountCategory.BANK].includes(account.accountCategory);
+      });
+      if (!assetLine) throw new Error("Baris akun kas/bank pada draft jurnal tidak ditemukan.");
+      assetLine.accountId = newAccount.id;
+      paymentJournal.paymentMethod = paymentMethod;
+    }
+
+    payment.previousPaymentMethod = payment.paymentMethod;
+    payment.previousReferenceNumber = payment.referenceNumber;
+    payment.paymentMethod = paymentMethod;
+    payment.referenceNumber = cleanReference;
+    payment.methodCorrectionReason = cleanReason;
+    payment.methodCorrectedAt = now;
+    payment.methodCorrectedBy = "local-admin";
+    payment.updatedAt = now;
+    db.saveToStorage();
+    return { ...payment };
   }
 }
 

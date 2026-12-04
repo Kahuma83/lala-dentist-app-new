@@ -1074,6 +1074,14 @@ export interface PaymentRepository {
     currentUserRole?: UserRole,
     userBranchId?: string | null
   ): Promise<PaymentTransaction>;
+  correctPaymentMethod(
+    id: string,
+    paymentMethod: PaymentMethod,
+    referenceNumber: string | undefined,
+    reason: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<PaymentTransaction>;
 }
 
 export interface CompensationRepository {

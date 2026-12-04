@@ -1023,6 +1023,11 @@ export interface PaymentTransaction {
   reversalReason?: string;
   reversedAt?: string;
   reversedBy?: string;
+  previousPaymentMethod?: PaymentMethod;
+  previousReferenceNumber?: string;
+  methodCorrectionReason?: string;
+  methodCorrectedAt?: string;
+  methodCorrectedBy?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -31,7 +31,7 @@ describe("atomic payment reversal workflow", () => {
       repository.indexOf("// 14. SUPABASE DOCTOR REPOSITORY")
     );
 
-    expect(reverseMethod).toContain('supabase.rpc("reverse_invoice_payment_atomic"');
+    expect(reverseMethod).toContain('supabase.rpc("reverse_invoice_payment_with_correction_atomic"');
     expect(reverseMethod).toContain("p_payment_id: id");
     expect(reverseMethod).toContain("p_reason: cleanReason");
     expect(repository).toContain("reversalReason: row.reversal_reason ?? undefined");
