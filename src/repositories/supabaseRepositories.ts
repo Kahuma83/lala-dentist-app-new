@@ -10382,6 +10382,37 @@ export class SupabaseAttendanceRepository implements AttendanceRepository {
     if (!row) throw new Error("Supabase tidak mengembalikan permintaan koreksi check-out.");
     return mapAttendanceFromDb(row);
   }
+  async correctScheduledEndTime(input: {
+    attendanceId: string;
+    scheduledEndAt: string;
+    reason: string;
+  }): Promise<Attendance> {
+    ensureSupabaseConnected();
+    const scheduledEndAt = input.scheduledEndAt.trim();
+    const reason = input.reason.trim();
+    if (!input.attendanceId || !/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduledEndAt)) {
+      throw new Error("Catatan absensi dan jam jadwal format HH:mm yang valid wajib disertakan.");
+    }
+    if (reason.length < 5 || reason.length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+    const { data, error } = await supabase.rpc("correct_staff_attendance_scheduled_end", {
+      p_attendance_id: input.attendanceId,
+      p_scheduled_end_at: scheduledEndAt,
+      p_reason: reason
+    });
+    if (error) {
+      if (error.code === "PGRST202") {
+        throw new Error(
+          "Koreksi snapshot jadwal belum tersedia di server. Terapkan migration koreksi jadwal absensi, lalu muat ulang halaman."
+        );
+      }
+      throw new Error(`Gagal mengoreksi snapshot jadwal absensi: ${error.message}`);
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error("Supabase tidak mengembalikan catatan absensi yang telah dikoreksi.");
+    return mapAttendanceFromDb(row);
+  }
   async createAbsence(input: CreateAbsenceInput): Promise<Attendance> {
     ensureSupabaseConnected();
     if (!input.branchId) throw new Error("Cabang wajib dipilih untuk mencatat ketidakhadiran.");

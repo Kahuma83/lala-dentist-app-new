@@ -443,6 +443,13 @@ export interface AttendanceRepository {
     currentUserRole?: UserRole,
     currentStaffId?: string | null
   ): Promise<Attendance>;
+  correctScheduledEndTime(input: {
+    attendanceId: string;
+    scheduledEndAt: string;
+    reason: string;
+    actorRole?: UserRole;
+    actorId?: string;
+  }): Promise<Attendance>;
   createAbsence(input: CreateAbsenceInput, currentUserRole?: UserRole, userBranchId?: string | null): Promise<Attendance>;
 }
 

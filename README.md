@@ -133,6 +133,8 @@ Untuk fitur **HR → Shift Kerja & Roster Staff → Isi Jadwal Otomatis 1 Bulan*
 
   Untuk koreksi jam pulang yang sudah tercatat, terapkan `supabase/manual-migrations/20261204000000_attendance_checkout_correction.sql` melalui SQL Editor sebelum deploy frontend terkait. Pegawai membuka **Portal Pegawai → Absensi → Riwayat bulan ini → Koreksi jam pulang**, lalu mengajukan jam sebenarnya beserta alasan; Super Admin meninjau dan menyetujui dari **HR → Absensi**. Persetujuan menyimpan audit dan menghitung ulang lembur berstatus `DETECTED`; lembur yang sudah diajukan atau diproses tidak dapat dikoreksi melalui alur ini.
 
+  Untuk koreksi jadwal selesai pada snapshot absensi historis, terapkan `supabase/manual-migrations/20261204001000_attendance_schedule_end_correction.sql` melalui SQL Editor. Super Admin memilih **HR → Absensi → Koreksi jadwal**, memasukkan jadwal selesai yang benar dan alasan. Sistem mempertahankan jam aktual pulang, mencatat audit, memperbarui durasi lembur `DETECTED`, dan menolak koreksi bila lembur sudah diajukan atau diproses.
+
 4. Di Supabase Dashboard, pastikan Realtime aktif dan policies RLS pada tabel memberikan akses yang sesuai. Perubahan Realtime hanya dikirim kepada user yang berhak membaca baris berdasarkan policies tersebut.
 
 5. Jalankan frontend dan backend lokal:

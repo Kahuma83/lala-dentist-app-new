@@ -9084,6 +9084,71 @@ export class MockAttendanceRepository implements AttendanceRepository {
     return JSON.parse(JSON.stringify(attendance));
   }
 
+  async correctScheduledEndTime(input: {
+    attendanceId: string;
+    scheduledEndAt: string;
+    reason: string;
+    actorRole?: UserRole;
+    actorId?: string;
+  }): Promise<Attendance> {
+    if (input.actorRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Hanya Super Admin yang dapat mengoreksi snapshot jadwal absensi.");
+    }
+    const scheduledEndAt = input.scheduledEndAt.trim();
+    const reason = input.reason.trim();
+    if (!input.attendanceId || !/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduledEndAt)) {
+      throw new Error("Catatan absensi dan jam jadwal format HH:mm yang valid wajib disertakan.");
+    }
+    if (reason.length < 5 || reason.length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+
+    const attendance = db.attendances.find((row) => row.id === input.attendanceId);
+    if (
+      !attendance ||
+      !attendance.actualCheckOutAt ||
+      ![AttendanceStatus.PRESENT, AttendanceStatus.LATE].includes(attendance.attendanceStatus)
+    ) {
+      throw new Error("Catatan absensi selesai yang valid tidak ditemukan.");
+    }
+    if (attendance.checkOutCorrectionStatus === "PENDING") {
+      throw new Error("Selesaikan permintaan koreksi jam pulang yang masih menunggu terlebih dahulu.");
+    }
+    if (attendance.scheduledEndAt.slice(0, 5) === scheduledEndAt) {
+      throw new Error("Jam selesai jadwal sudah sama dengan nilai yang diminta.");
+    }
+
+    const overtime = db.overtimes.find((row) => row.attendanceId === attendance.id);
+    if (overtime && overtime.status !== OvertimeStatus.DETECTED) {
+      throw new Error("Jadwal tidak dapat dikoreksi setelah lembur diajukan atau diproses.");
+    }
+
+    const actualCheckOutMinutes = parseTimeToMinutes(formatAttendanceTime(attendance.actualCheckOutAt));
+    const newScheduledEndMinutes = parseTimeToMinutes(scheduledEndAt);
+    const overtimeMinutes = Math.max(0, actualCheckOutMinutes - newScheduledEndMinutes);
+    attendance.scheduledEndAt = scheduledEndAt;
+    attendance.earlyCheckoutMinutes = Math.max(0, newScheduledEndMinutes - actualCheckOutMinutes);
+    attendance.updatedAt = AppClock.nowISO();
+    attendance.updatedBy = input.actorId || "system";
+
+    if (overtime) {
+      if (overtimeMinutes === 0) {
+        db.overtimes = db.overtimes.filter((row) => row.id !== overtime.id);
+      } else {
+        overtime.scheduledEndAt = scheduledEndAt;
+        overtime.overtimeMinutes = overtimeMinutes;
+        overtime.overtimeHours = Number((overtimeMinutes / 60).toFixed(2));
+        overtime.updatedAt = AppClock.nowISO();
+        overtime.updatedBy = input.actorId || "system";
+      }
+    } else {
+      await new MockOvertimeRepository().detectFromAttendance(attendance.id, UserRole.SUPER_ADMIN);
+    }
+
+    db.saveToStorage();
+    return JSON.parse(JSON.stringify(attendance));
+  }
+
   async createAbsence(
     input: CreateAbsenceInput,
     currentUserRole?: UserRole,

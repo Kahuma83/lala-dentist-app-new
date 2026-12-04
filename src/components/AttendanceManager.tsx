@@ -59,8 +59,10 @@ export const AttendanceManager: React.FC = () => {
   // Modals
   const [isCheckInModalOpen, setIsCheckInModalOpen] = useState(false);
   const [isCheckOutModalOpen, setIsCheckOutModalOpen] = useState(false);
+  const [isScheduleEndCorrectionModalOpen, setIsScheduleEndCorrectionModalOpen] = useState(false);
   const [isAbsenceModalOpen, setIsAbsenceModalOpen] = useState(false);
   const [targetAttendanceForCheckout, setTargetAttendanceForCheckout] = useState<Attendance | null>(null);
+  const [targetAttendanceForScheduleCorrection, setTargetAttendanceForScheduleCorrection] = useState<Attendance | null>(null);
 
   // CheckIn Form
   const [checkInForm, setCheckInForm] = useState({
@@ -80,6 +82,11 @@ export const AttendanceManager: React.FC = () => {
     method: AttendanceMethod.WEB,
     photoPath: "",
     notes: ""
+  });
+
+  const [scheduleEndCorrectionForm, setScheduleEndCorrectionForm] = useState({
+    scheduledEndAt: "19:00",
+    reason: ""
   });
 
   // Absence Form
@@ -286,6 +293,52 @@ export const AttendanceManager: React.FC = () => {
       setTargetAttendanceForCheckout(null);
     } catch (err: unknown) {
       showError(err instanceof Error ? err.message : "Gagal melakukan check-out");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleScheduleEndCorrectionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetAttendanceForScheduleCorrection) {
+      showError("Pilih catatan absensi yang akan dikoreksi.");
+      return;
+    }
+
+    const reason = scheduleEndCorrectionForm.reason.trim();
+    if (
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduleEndCorrectionForm.scheduledEndAt) ||
+      reason.length < 5 ||
+      reason.length > 500
+    ) {
+      showError("Jam selesai format HH:mm dan alasan 5 sampai 500 karakter wajib diisi.");
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+      await attendanceRepo.correctScheduledEndTime({
+        attendanceId: targetAttendanceForScheduleCorrection.id,
+        scheduledEndAt: scheduleEndCorrectionForm.scheduledEndAt,
+        reason,
+        actorRole: currentUser?.role,
+        actorId: currentUser?.id
+      });
+      showSuccess("Snapshot jadwal selesai diperbarui dan lembur terdeteksi dihitung ulang.");
+      setIsScheduleEndCorrectionModalOpen(false);
+      setTargetAttendanceForScheduleCorrection(null);
+      setScheduleEndCorrectionForm({ scheduledEndAt: "19:00", reason: "" });
+      try {
+        await refreshData();
+      } catch (refreshError: unknown) {
+        showError(
+          `Koreksi tersimpan, tetapi tampilan belum berhasil diperbarui: ${
+            refreshError instanceof Error ? refreshError.message : "Gagal memuat ulang data."
+          }`
+        );
+      }
+    } catch (err: unknown) {
+      showError(err instanceof Error ? err.message : "Gagal mengoreksi snapshot jadwal absensi.");
     } finally {
       setIsSubmitting(false);
     }
@@ -578,38 +631,56 @@ export const AttendanceManager: React.FC = () => {
                         )}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        {att.checkOutCorrectionStatus === "PENDING" ? (
-                          <div className="flex flex-col items-end gap-1">
-                            <span className="text-[11px] font-semibold text-amber-700">Perlu koreksi pulang</span>
-                            {isSuper && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTargetAttendanceForCheckout(att);
-                                  setCheckOutForm({
-                                    attendanceId: att.id,
-                                    checkOutTime: att.checkOutCorrectionRequestedCheckOutAt
-                                      ? formatAttendanceTime(att.checkOutCorrectionRequestedCheckOutAt)
-                                      : att.scheduledEndAt || "17:00",
-                                    method: AttendanceMethod.WEB,
-                                    photoPath: "",
-                                    notes: ""
-                                  });
-                                  setIsCheckOutModalOpen(true);
-                                }}
-                                className="rounded-md bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700"
-                              >
-                                Tinjau & setujui
-                              </button>
-                            )}
-                          </div>
-                        ) : att.checkOutCorrectionStatus === "APPROVED" ? (
-                          <span className="text-[11px] font-semibold text-emerald-700">Koreksi disetujui Super Admin</span>
-                        ) : att.checkOutCorrectionStatus === "RESOLVED" ? (
-                          <span className="text-[11px] text-slate-500">Pulang tercatat langsung di cabang</span>
-                        ) : att.actualCheckInAt && !att.actualCheckOutAt
-                          ? <span className="text-[11px] text-amber-700">Menunggu check-out mandiri</span>
-                          : <span className="text-[11px] text-slate-400">Selesai</span>}
+                        <div className="flex flex-col items-end gap-1">
+                          {att.checkOutCorrectionStatus === "PENDING" ? (
+                            <>
+                              <span className="text-[11px] font-semibold text-amber-700">Perlu koreksi pulang</span>
+                              {isSuper && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTargetAttendanceForCheckout(att);
+                                    setCheckOutForm({
+                                      attendanceId: att.id,
+                                      checkOutTime: att.checkOutCorrectionRequestedCheckOutAt
+                                        ? formatAttendanceTime(att.checkOutCorrectionRequestedCheckOutAt)
+                                        : att.scheduledEndAt || "17:00",
+                                      method: AttendanceMethod.WEB,
+                                      photoPath: "",
+                                      notes: ""
+                                    });
+                                    setIsCheckOutModalOpen(true);
+                                  }}
+                                  className="rounded-md bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700"
+                                >
+                                  Tinjau & setujui
+                                </button>
+                              )}
+                            </>
+                          ) : att.checkOutCorrectionStatus === "APPROVED" ? (
+                            <span className="text-[11px] font-semibold text-emerald-700">Koreksi disetujui Super Admin</span>
+                          ) : att.checkOutCorrectionStatus === "RESOLVED" ? (
+                            <span className="text-[11px] text-slate-500">Pulang tercatat langsung di cabang</span>
+                          ) : att.actualCheckInAt && !att.actualCheckOutAt
+                            ? <span className="text-[11px] text-amber-700">Menunggu check-out mandiri</span>
+                            : <span className="text-[11px] text-slate-400">Selesai</span>}
+                          {isSuper && att.actualCheckOutAt && att.checkOutCorrectionStatus !== "PENDING" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTargetAttendanceForScheduleCorrection(att);
+                                setScheduleEndCorrectionForm({
+                                  scheduledEndAt: att.scheduledEndAt.slice(0, 5),
+                                  reason: ""
+                                });
+                                setIsScheduleEndCorrectionModalOpen(true);
+                              }}
+                              className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
+                            >
+                              Koreksi jadwal
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -881,7 +952,118 @@ export const AttendanceManager: React.FC = () => {
       )}
 
       {/* =========================================================================
-          MODAL 3: KETIDAKHADIRAN (SICK / LEAVE / OFF / ABSENT)
+          MODAL 3: KOREKSI SNAPSHOT JADWAL
+      ========================================================================= */}
+      {isScheduleEndCorrectionModalOpen && targetAttendanceForScheduleCorrection && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-100 animate-in fade-in">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <Clock className="w-4 h-4 text-amber-600" />
+                Koreksi Jadwal Selesai Absensi
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsScheduleEndCorrectionModalOpen(false);
+                  setTargetAttendanceForScheduleCorrection(null);
+                }}
+                className="text-slate-400 hover:text-slate-600"
+                aria-label="Tutup koreksi jadwal"
+                disabled={isSubmitting}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleScheduleEndCorrectionSubmit} className="mt-4 space-y-4">
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+                <div className="font-semibold text-slate-800">
+                  {staff.find((s) => s.id === targetAttendanceForScheduleCorrection.staffId)?.fullName}
+                </div>
+                <div className="text-slate-500 mt-0.5">
+                  {targetAttendanceForScheduleCorrection.date} ·{" "}
+                  {branches.find((branch) => branch.id === targetAttendanceForScheduleCorrection.branchId)?.name}
+                </div>
+                <div className="mt-2 text-slate-600">
+                  Jadwal tersimpan: {targetAttendanceForScheduleCorrection.scheduledStartAt} -{" "}
+                  {targetAttendanceForScheduleCorrection.scheduledEndAt}
+                </div>
+                <div className="text-slate-600">
+                  Jam aktual pulang: {formatAttendanceTime(targetAttendanceForScheduleCorrection.actualCheckOutAt)}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-[11px] leading-relaxed text-blue-800">
+                Hanya jadwal pada catatan absensi ini yang berubah. Jam aktual pulang tetap. Lembur berstatus
+                DETECTED dihitung ulang otomatis; lembur yang sudah diajukan atau diproses tidak dapat dikoreksi.
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Jadwal selesai yang benar (WIB) *
+                </label>
+                <input
+                  type="time"
+                  required
+                  value={scheduleEndCorrectionForm.scheduledEndAt}
+                  onChange={(event) => setScheduleEndCorrectionForm({
+                    ...scheduleEndCorrectionForm,
+                    scheduledEndAt: event.target.value
+                  })}
+                  className="w-full text-xs border border-slate-200 rounded-lg p-2.5 focus:ring-2 focus:ring-amber-500/20 font-mono"
+                  id="scheduled-end-correction-time"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Alasan koreksi (5–500 karakter) *
+                </label>
+                <textarea
+                  required
+                  minLength={5}
+                  maxLength={500}
+                  rows={3}
+                  value={scheduleEndCorrectionForm.reason}
+                  onChange={(event) => setScheduleEndCorrectionForm({
+                    ...scheduleEndCorrectionForm,
+                    reason: event.target.value
+                  })}
+                  placeholder="Contoh: Jadwal selesai Lengkong seharusnya 19:00, bukan 17:00."
+                  className="w-full text-xs border border-slate-200 rounded-lg p-2.5 focus:ring-2 focus:ring-amber-500/20"
+                  id="scheduled-end-correction-reason"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsScheduleEndCorrectionModalOpen(false);
+                    setTargetAttendanceForScheduleCorrection(null);
+                  }}
+                  className="px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg"
+                  disabled={isSubmitting}
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="px-4 py-2 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-lg shadow-sm disabled:opacity-50"
+                  id="btn-correct-scheduled-end"
+                >
+                  {isSubmitting ? "Menyimpan..." : "Simpan & hitung ulang"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          MODAL 4: KETIDAKHADIRAN (SICK / LEAVE / OFF / ABSENT)
       ========================================================================= */}
       {isAbsenceModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
