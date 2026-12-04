@@ -1,4 +1,4 @@
-import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BadgeCheck,
   CalendarDays,
@@ -16,13 +16,15 @@ import {
   LogOut,
   MapPin,
   MessagesSquare,
+  Pencil,
   RefreshCw,
   Settings,
   ShieldCheck,
   Timer,
   UserRound,
   Upload,
-  WalletCards
+  WalletCards,
+  X
 } from "lucide-react";
 import { User } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "../../src/lib/supabase";
@@ -67,6 +69,7 @@ type AttendanceRow = {
   late_minutes: number;
   check_out_correction_status: "PENDING" | "APPROVED" | "RESOLVED" | null;
   check_out_correction_reason: string | null;
+  check_out_correction_requested_check_out_at: string | null;
 };
 type StaffContext = {
   branchId: string | null;
@@ -199,7 +202,7 @@ function getInitialPasswordView(): PasswordView {
 const allowedRoles: StaffRole[] = ["BRANCH_ADMIN", "DOCTOR", "DOCTOR_ASSISTANT", "OB"];
 const fiveDayScheduleRoles: StaffRole[] = ["BRANCH_ADMIN", "DOCTOR_ASSISTANT"];
 const legacyAttendanceColumns = "id,branch_id,date,attendance_status,scheduled_start_at,scheduled_end_at,actual_check_in_at,actual_check_out_at,late_minutes";
-const attendanceColumns = `${legacyAttendanceColumns},check_out_correction_status,check_out_correction_reason`;
+const attendanceColumns = `${legacyAttendanceColumns},check_out_correction_status,check_out_correction_reason,check_out_correction_requested_check_out_at`;
 const portalTabs: { id: PortalTab; label: string; icon: typeof Home }[] = [
   { id: "home", label: "Beranda", icon: Home },
   { id: "attendance", label: "Absensi", icon: BadgeCheck },
@@ -243,6 +246,19 @@ function formatTime(value: string | null): string {
     timeZone: "Asia/Jakarta",
     hour: "2-digit",
     minute: "2-digit"
+  }).format(date);
+}
+
+function getTimeInputValue(value: string | null): string {
+  if (!value) return "";
+  if (!value.includes("T")) return value.slice(0, 5);
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
   }).format(date);
 }
 
@@ -429,7 +445,11 @@ function parseSavedAttendance(data: unknown, action: AttendanceAction, branchId:
       : null,
     check_out_correction_reason: typeof row.check_out_correction_reason === "string"
       ? row.check_out_correction_reason
-      : null
+      : null,
+    check_out_correction_requested_check_out_at:
+      typeof row.check_out_correction_requested_check_out_at === "string"
+        ? row.check_out_correction_requested_check_out_at
+        : null
   };
 }
 
@@ -499,6 +519,11 @@ export function AttendancePortal() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [attendanceSuccess, setAttendanceSuccess] = useState<AttendanceAction | null>(null);
   const [correctionSchemaAvailable, setCorrectionSchemaAvailable] = useState(true);
+  const [correctionAttendance, setCorrectionAttendance] = useState<AttendanceRow | null>(null);
+  const [correctionTime, setCorrectionTime] = useState("");
+  const [correctionReason, setCorrectionReason] = useState("");
+  const [correctionError, setCorrectionError] = useState<string | null>(null);
+  const [isSubmittingCorrection, setIsSubmittingCorrection] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
   const profilePhotoInput = useRef<HTMLInputElement>(null);
   const pendingAction = useRef<AttendanceAction | null>(null);
@@ -738,7 +763,8 @@ export function AttendancePortal() {
       .order("date", { ascending: false });
     if (
       historyError?.message.includes("check_out_correction_status") ||
-      historyError?.message.includes("check_out_correction_reason")
+      historyError?.message.includes("check_out_correction_reason") ||
+      historyError?.message.includes("check_out_correction_requested_check_out_at")
     ) {
       const fallbackHistory = await supabase
         .from("attendances")
@@ -753,7 +779,8 @@ export function AttendancePortal() {
       history = (fallbackHistory.data || []).map((row) => ({
         ...row,
         check_out_correction_status: null,
-        check_out_correction_reason: null
+        check_out_correction_reason: null,
+        check_out_correction_requested_check_out_at: null
       }));
       historyError = null;
       setCorrectionSchemaAvailable(false);
@@ -822,6 +849,10 @@ export function AttendancePortal() {
         setStaffContext(null);
         setBranches([]);
         setAttendanceRows([]);
+        setCorrectionAttendance(null);
+        setCorrectionTime("");
+        setCorrectionReason("");
+        setCorrectionError(null);
         setActiveTab("home");
         setScheduleRows([]);
         setDoctorBookingRows([]);
@@ -1032,6 +1063,54 @@ export function AttendancePortal() {
       setErrorMessage(friendlyError(refreshError, "Gagal menyegarkan data."));
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleRequestCheckOutCorrection = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!correctionAttendance || !sessionUser || !staffContext) return;
+
+    const reason = correctionReason.trim();
+    if (!correctionTime || reason.length < 5 || reason.length > 500) {
+      setCorrectionError("Jam pulang dan alasan 5 sampai 500 karakter wajib diisi.");
+      return;
+    }
+
+    const requestedCheckOutAt = new Date(
+      `${correctionAttendance.date}T${correctionTime}:00+07:00`
+    );
+    if (Number.isNaN(requestedCheckOutAt.getTime())) {
+      setCorrectionError("Jam pulang koreksi tidak valid.");
+      return;
+    }
+
+    setIsSubmittingCorrection(true);
+    setCorrectionError(null);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    try {
+      const { data, error } = await supabase.rpc("request_staff_attendance_checkout_correction", {
+        p_attendance_id: correctionAttendance.id,
+        p_requested_check_out_at: requestedCheckOutAt.toISOString(),
+        p_reason: reason
+      });
+      if (error) throw new Error(error.message);
+      if (!data) throw new Error("Server tidak mengonfirmasi permintaan koreksi jam pulang.");
+
+      setCorrectionAttendance(null);
+      setCorrectionReason("");
+      setSuccessMessage("Permintaan koreksi jam pulang terkirim dan menunggu persetujuan Super Admin.");
+      try {
+        await loadPortalContext(sessionUser);
+      } catch (refreshError: unknown) {
+        setErrorMessage(
+          `Permintaan terkirim, tetapi riwayat belum berhasil diperbarui: ${friendlyError(refreshError, "Gagal memuat ulang riwayat.")}`
+        );
+      }
+    } catch (requestError: unknown) {
+      setCorrectionError(friendlyError(requestError, "Gagal mengajukan koreksi jam pulang."));
+    } finally {
+      setIsSubmittingCorrection(false);
     }
   };
 
@@ -2015,10 +2094,82 @@ export function AttendancePortal() {
                 <div className="history-times">
                   <span>Masuk {formatTime(row.actual_check_in_at)}</span>
                   <span>Pulang {formatTime(row.actual_check_out_at)}</span>
-                  {row.check_out_correction_status === "PENDING" && <small className="correction-pending">Menunggu persetujuan koreksi Super Admin</small>}
+                  {row.check_out_correction_status === "PENDING" && (
+                    <small className="correction-pending">
+                      Menunggu persetujuan koreksi Super Admin
+                      {row.check_out_correction_requested_check_out_at
+                        ? ` · diajukan ${formatTime(row.check_out_correction_requested_check_out_at)}`
+                        : ""}
+                    </small>
+                  )}
                   {row.check_out_correction_status === "APPROVED" && <small className="correction-approved">Koreksi disetujui Super Admin</small>}
                   {row.check_out_correction_status === "RESOLVED" && <small>Pulang tercatat langsung di cabang</small>}
+                  {row.actual_check_out_at && row.check_out_correction_status !== "PENDING" && correctionSchemaAvailable && (
+                    <button
+                      type="button"
+                      className="correction-action-button"
+                      onClick={() => {
+                        setCorrectionAttendance(row);
+                        setCorrectionTime(getTimeInputValue(row.actual_check_out_at));
+                        setCorrectionReason("");
+                        setCorrectionError(null);
+                      }}
+                    >
+                      <Pencil aria-hidden="true" />
+                      Koreksi jam pulang
+                    </button>
+                  )}
+                  {row.actual_check_out_at && !correctionSchemaAvailable && (
+                    <small className="correction-schema-warning">
+                      Fitur koreksi belum tersedia. Hubungi Super Admin untuk memperbarui database.
+                    </small>
+                  )}
                 </div>
+                {correctionAttendance?.id === row.id && (
+                  <form className="checkout-correction-form" onSubmit={(event) => void handleRequestCheckOutCorrection(event)}>
+                    <label>
+                      Jam pulang sebenarnya
+                      <input
+                        type="time"
+                        required
+                        value={correctionTime}
+                        onChange={(event) => setCorrectionTime(event.target.value)}
+                      />
+                    </label>
+                    <label className="checkout-correction-reason">
+                      Alasan koreksi (5–500 karakter)
+                      <textarea
+                        required
+                        minLength={5}
+                        maxLength={500}
+                        rows={3}
+                        value={correctionReason}
+                        onChange={(event) => setCorrectionReason(event.target.value)}
+                        placeholder="Jelaskan mengapa jam pulang perlu dikoreksi"
+                      />
+                    </label>
+                    {correctionError && <p className="checkout-correction-error" role="alert">{correctionError}</p>}
+                    <div className="checkout-correction-actions">
+                      <button type="submit" className="primary-button" disabled={isSubmittingCorrection}>
+                        {isSubmittingCorrection ? <RefreshCw className="spin" /> : <CheckCircle2 />}
+                        Ajukan koreksi
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={isSubmittingCorrection}
+                        onClick={() => {
+                          setCorrectionAttendance(null);
+                          setCorrectionReason("");
+                          setCorrectionError(null);
+                        }}
+                      >
+                        <X aria-hidden="true" />
+                        Batal
+                      </button>
+                    </div>
+                  </form>
+                )}
               </article>
             ))}
           </div>
