@@ -188,6 +188,16 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       && canFinalizeTreatment(treatment)
       && Boolean(service && isLabOrderCandidateService(service));
   };
+  const canViewLabOrderStatus = (treatment: TreatmentJob) => {
+    const service = services.find((item) => item.id === treatment.serviceId);
+    return currentUser?.role === UserRole.DOCTOR
+      && (
+        treatment.status === TreatmentJobStatus.DALAM_PROSES
+        || treatment.status === TreatmentJobStatus.MENUNGGU_LAB
+      )
+      && canFinalizeTreatment(treatment)
+      && Boolean(service && isLabOrderCandidateService(service));
+  };
   const hasActiveLabOrder = (treatment: TreatmentJob) => labOrders.some((order) =>
     order.treatmentJobId === treatment.id && order.status !== "CANCELLED"
   );
@@ -823,18 +833,28 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       setTreatmentAwaitingLab(null);
       return;
     }
-    if (!labOrders.some((order) =>
-      order.treatmentJobId === treatment.id && order.status !== "CANCELLED"
-    )) {
-      setError("Admin Cabang harus membuat order lab aktif untuk tindakan ini terlebih dahulu.");
-      setTreatmentAwaitingLab(null);
-      return;
-    }
     setSubmitting(true);
     setTreatmentAwaitingLab(null);
     setError(null);
     let statusSaved = false;
+    let requestSaved = false;
     try {
+      if (!treatment.labRequestedAt && !hasActiveLabOrder(treatment)) {
+        if (!canRequestLabOrder(treatment)) {
+          throw new Error("Dokter penanggung jawab harus mengajukan permintaan order laboratorium terlebih dahulu.");
+        }
+        const requestedTreatment = await treatmentRepo.requestTreatmentLabOrder(
+          treatment.id,
+          currentUser.role,
+          currentUser.assignedBranchId,
+          currentUser.doctorId
+        );
+        requestSaved = true;
+        setTreatments((current) => current.map((item) =>
+          item.id === requestedTreatment.id ? requestedTreatment : item
+        ));
+        setSelectedTreatment(requestedTreatment);
+      }
       const waitingTreatment = await treatmentRepo.markTreatmentWaitingForLab(
         treatment.id,
         currentUser.role,
@@ -886,32 +906,10 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       const message = err instanceof Error ? err.message : "Gagal menandai tindakan menunggu lab.";
       setError(statusSaved
         ? `${message} Status Menunggu Lab sudah tersimpan; periksa atau akhiri antrean kunjungan.`
-        : message);
-      if (statusSaved) await loadData();
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleRequestLabOrder = async (treatment: TreatmentJob) => {
-    if (!currentUser || !canRequestLabOrder(treatment) || submitting || hasActiveLabOrder(treatment)) return;
-    setSubmitting(true);
-    setError(null);
-    setSuccessMsg(null);
-    try {
-      const requestedTreatment = await treatmentRepo.requestTreatmentLabOrder(
-        treatment.id,
-        currentUser.role,
-        currentUser.assignedBranchId,
-        currentUser.doctorId
-      );
-      setTreatments((current) => current.map((item) =>
-        item.id === requestedTreatment.id ? requestedTreatment : item
-      ));
-      setSelectedTreatment(requestedTreatment);
-      setSuccessMsg("Permintaan order laboratorium berhasil dikirim ke Admin Cabang.");
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Gagal meminta order laboratorium.");
+        : requestSaved
+          ? `Permintaan order tersimpan, tetapi status Menunggu Lab gagal diperbarui: ${message}`
+          : message);
+      if (statusSaved || requestSaved) await loadData();
     } finally {
       setSubmitting(false);
     }
@@ -2906,8 +2904,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                   <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/70 p-3 text-[11px] text-violet-900">
                     <div className="font-bold">Kasus menunggu hasil laboratorium</div>
                     <p>
-                      Kunjungan awal sudah dapat ditutup, tetapi tindakan belum selesai dan belum dapat ditagihkan.
-                      Setelah lab mengirim hasil, Admin Cabang mencatat penerimaan serta nota di Kontrol Laboratorium.
+                      Kunjungan awal sudah dapat ditutup. Tagihan mengikuti harga tindakan yang telah disetujui;
+                      penyelesaian klinis menunggu hasil laboratorium dan pencatatan nota oleh Admin Cabang.
                     </p>
                     {!hasReceivedLabInvoice(selectedTreatment) && (
                       <p className="text-violet-700">Penyelesaian tersedia setelah order diterima dan biaya nota lab dicatat.</p>
@@ -2915,42 +2913,38 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                   </div>
                 )}
 
-                {canRequestLabOrder(selectedTreatment) && (
+                {canViewLabOrderStatus(selectedTreatment) && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
                     <div className="text-[11px] font-bold text-amber-950">Permintaan order laboratorium</div>
                     {selectedTreatment.labRequestedAt ? (
                       <p className="mt-1 text-[10px] leading-relaxed text-amber-900">
                         {hasActiveLabOrder(selectedTreatment)
                           ? "Order laboratorium sudah dibuat oleh Admin Cabang."
-                          : `Permintaan dikirim ${formatActivityDateTime(selectedTreatment.labRequestedAt)} dan menunggu Admin Cabang membuat order.`}
+                          : `Permintaan dikirim ${formatActivityDateTime(selectedTreatment.labRequestedAt)} dan menunggu Admin Cabang membuat order setelah tindakan berstatus Menunggu Lab.`}
                       </p>
                     ) : hasActiveLabOrder(selectedTreatment) ? (
                       <p className="mt-1 text-[10px] leading-relaxed text-amber-900">
                         Order laboratorium sudah tersedia untuk tindakan ini.
                       </p>
                     ) : (
-                      <>
-                        <p className="mt-1 text-[10px] leading-relaxed text-amber-900">
-                          Kirim permintaan ini agar tindakan muncul di daftar order laboratorium Admin Cabang.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => void handleRequestLabOrder(selectedTreatment)}
-                          disabled={submitting || processingVisitId === selectedTreatment.visitId}
-                          className="mt-2 rounded-lg border border-amber-300 bg-white px-3 py-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
-                        >
-                          {submitting ? "Mengirim..." : "Minta Order Lab"}
-                        </button>
-                      </>
+                      <p className="mt-1 text-[10px] leading-relaxed text-amber-900">
+                        Tandai tindakan Menunggu Lab untuk mengirim permintaan ke Admin Cabang.
+                      </p>
                     )}
                   </div>
                 )}
 
-                {selectedTreatment.status === TreatmentJobStatus.DALAM_PROSES && canCompleteTreatment(selectedTreatment) && (
+                {(
+                  canRequestLabOrder(selectedTreatment)
+                  || (
+                    Boolean(selectedTreatment.externalDoctorId)
+                    && (currentUser?.role === UserRole.DOCTOR_ASSISTANT || currentUser?.role === UserRole.SUPER_ADMIN)
+                  )
+                ) && canCompleteTreatment(selectedTreatment) && (
                   <div className="rounded-xl border border-violet-200 bg-violet-50/70 p-3">
                     <div className="text-[11px] font-bold text-violet-900">Tindakan dikirim ke laboratorium?</div>
                     <p className="mt-1 text-[10px] leading-relaxed text-violet-800">
-                      Setelah Admin Cabang membuat order, tandai Menunggu Lab untuk menutup sesi setelah tindakan lain pada kunjungan selesai, tanpa menandai tindakan medis selesai.
+                      Tandai Menunggu Lab untuk mengirim permintaan order ke Admin Cabang dan menutup sesi setelah tindakan lain pada kunjungan selesai.
                     </p>
                     <button
                       type="button"
@@ -3298,11 +3292,11 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
             </header>
             <div className="space-y-3 p-5 text-xs leading-relaxed text-slate-700">
               <p>
-                Tindakan {treatmentAwaitingLab.serviceNameSnapshot} tetap terbuka dan tidak dapat ditagihkan.
-                Kunjungan saat ini akan ditutup setelah tindakan lain selesai, sehingga dokter dapat melanjutkan antrean.
+                Tindakan {treatmentAwaitingLab.serviceNameSnapshot} belum selesai secara klinis. Tagihan mengikuti
+                harga tindakan yang telah disetujui. Kunjungan ditutup setelah tindakan lain selesai agar dokter dapat melanjutkan antrean.
               </p>
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
-                Pastikan Admin Cabang sudah membuat order lab untuk tindakan ini.
+                Permintaan order akan dikirim ke Admin Cabang. Admin membuat order setelah status tindakan menjadi Menunggu Lab.
               </p>
               {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-700">{error}</div>}
             </div>

@@ -24,10 +24,7 @@ export function isPendingLabOrderTreatment(
     && service
     && isLabOrderCandidateService(service)
     && !hasLabOrder
-    && (
-      treatment.status === TreatmentJobStatus.DALAM_PROSES
-      || treatment.status === TreatmentJobStatus.MENUNGGU_LAB
-    )
+    && treatment.status === TreatmentJobStatus.MENUNGGU_LAB
     && (!branchFilter || treatment.branchId === branchFilter)
   );
 }

@@ -31,7 +31,7 @@ describe("isLabOrderCandidateService", () => {
       branchId: "branch-1",
       labRequestedAt: "2027-03-14T09:00:00.000Z",
       serviceId: "service-gipal",
-      status: TreatmentJobStatus.DALAM_PROSES
+      status: TreatmentJobStatus.MENUNGGU_LAB
     };
     const service = { name: "Insersi GIPAL", category: "PROSTHODONTIC" };
 
@@ -44,6 +44,12 @@ describe("isLabOrderCandidateService", () => {
     expect(isPendingLabOrderTreatment(treatment, service, false, "branch-1")).toBe(true);
     expect(isPendingLabOrderTreatment(treatment, service, true, "branch-1")).toBe(false);
     expect(isPendingLabOrderTreatment(treatment, service, false, "branch-2")).toBe(false);
+    expect(isPendingLabOrderTreatment(
+      { ...treatment, status: TreatmentJobStatus.DALAM_PROSES },
+      service,
+      false,
+      "branch-1"
+    )).toBe(false);
     expect(isPendingLabOrderTreatment(
       { ...treatment, status: TreatmentJobStatus.DIBATALKAN },
       service,

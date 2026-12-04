@@ -4407,11 +4407,6 @@ export class MockTreatmentRepository implements TreatmentRepository {
       throw new Error("Asisten tidak memiliki izin tindakan di cabang ini.");
     }
 
-    const labOrder = db.labOrders.find((order) =>
-      order.treatmentJobId === id && order.status !== "CANCELLED"
-    );
-    if (!labOrder) throw new Error("Buat order lab aktif untuk tindakan ini sebelum menandainya Menunggu Lab.");
-
     const now = AppClock.nowISO();
     job.status = TreatmentJobStatus.MENUNGGU_LAB;
     job.updatedAt = now;

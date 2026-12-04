@@ -49,7 +49,7 @@ describe("Doctor lab order requests", () => {
     expect(requested.labRequestedBy).toBe("doc-syafira");
   });
 
-  it("requires a Doctor request before an Admin can create a lab order", async () => {
+  it("lets a Doctor mark a treatment waiting before an Admin creates the lab order", async () => {
     const { treatmentRepo, treatment } = await createInProgressTreatment("service-gipal-insertion");
     const labRepo = new MockLabRepository();
 
@@ -59,12 +59,20 @@ describe("Doctor lab order requests", () => {
       labName: "Lab Gigi"
     })).rejects.toThrow("setelah Dokter mengajukan");
 
-    await treatmentRepo.requestTreatmentLabOrder(
+    const requested = await treatmentRepo.requestTreatmentLabOrder(
       treatment.id,
       UserRole.DOCTOR,
       treatment.branchId,
       "doc-syafira"
     );
+    const waiting = await treatmentRepo.markTreatmentWaitingForLab(
+      requested.id,
+      UserRole.DOCTOR,
+      treatment.branchId,
+      "doc-syafira"
+    );
+    expect(waiting.status).toBe(TreatmentJobStatus.MENUNGGU_LAB);
+
     const order = await labRepo.createLabOrder({
       treatmentJobId: treatment.id,
       branchId: treatment.branchId,
