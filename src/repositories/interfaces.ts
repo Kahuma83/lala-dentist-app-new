@@ -438,6 +438,11 @@ export interface AttendanceRepository {
     actorRole?: UserRole;
     actorId?: string;
   }): Promise<Attendance>;
+  requestCheckOutCorrection(
+    input: { attendanceId: string; checkOutAt: string; reason: string },
+    currentUserRole?: UserRole,
+    currentStaffId?: string | null
+  ): Promise<Attendance>;
   createAbsence(input: CreateAbsenceInput, currentUserRole?: UserRole, userBranchId?: string | null): Promise<Attendance>;
 }
 

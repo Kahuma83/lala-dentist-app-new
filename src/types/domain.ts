@@ -467,9 +467,11 @@ export interface Attendance {
   checkOutCorrectionStatus?: "PENDING" | "APPROVED" | "RESOLVED" | null;
   checkOutCorrectionRequestedBy?: string | null;
   checkOutCorrectionRequestedAt?: string | null;
+  checkOutCorrectionRequestedCheckOutAt?: string | null;
   checkOutCorrectionApprovedAt?: string | null;
   checkOutCorrectionApprovedBy?: string | null;
   checkOutCorrectionReason?: string | null;
+  checkOutCorrectionPreviousAt?: string | null;
   notes?: string;
   createdAt: string;
   updatedAt: string;

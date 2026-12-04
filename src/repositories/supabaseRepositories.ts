@@ -172,9 +172,10 @@ const attendanceSelectColumns = [
   "check_in_longitude", "check_in_accuracy_meters", "check_out_latitude",
   "check_out_longitude", "check_out_accuracy_meters", "check_in_method",
   "check_out_method", "check_out_correction_status", "check_out_correction_requested_at",
-  "check_out_correction_requested_by",
+  "check_out_correction_requested_by", "check_out_correction_requested_check_out_at",
   "check_out_correction_approved_at", "check_out_correction_approved_by",
-  "check_out_correction_reason", "notes", "created_by", "updated_by", "created_at", "updated_at"
+  "check_out_correction_reason", "check_out_correction_previous_at",
+  "notes", "created_by", "updated_by", "created_at", "updated_at"
 ].join(", ");
 const legacyAttendanceSelectColumns = [
   "id", "staff_id", "branch_id", "date", "attendance_status",
@@ -222,9 +223,11 @@ function mapAttendanceFromDb(row: any): Attendance {
     checkOutCorrectionStatus: row.check_out_correction_status,
     checkOutCorrectionRequestedAt: row.check_out_correction_requested_at,
     checkOutCorrectionRequestedBy: row.check_out_correction_requested_by,
+    checkOutCorrectionRequestedCheckOutAt: row.check_out_correction_requested_check_out_at,
     checkOutCorrectionApprovedAt: row.check_out_correction_approved_at,
     checkOutCorrectionApprovedBy: row.check_out_correction_approved_by,
     checkOutCorrectionReason: row.check_out_correction_reason,
+    checkOutCorrectionPreviousAt: row.check_out_correction_previous_at,
     notes: row.notes,
     createdBy: row.created_by,
     updatedBy: row.updated_by,
@@ -10347,6 +10350,36 @@ export class SupabaseAttendanceRepository implements AttendanceRepository {
     if (error) throw new Error(`Gagal menyetujui koreksi check-out: ${error.message}`);
     const row = Array.isArray(data) ? data[0] : data;
     if (!row) throw new Error("Supabase tidak mengembalikan koreksi check-out yang disetujui.");
+    return mapAttendanceFromDb(row);
+  }
+  async requestCheckOutCorrection(
+    input: { attendanceId: string; checkOutAt: string; reason: string },
+    _currentUserRole?: UserRole,
+    _currentStaffId?: string | null
+  ): Promise<Attendance> {
+    ensureSupabaseConnected();
+    const reason = input.reason.trim();
+    if (!input.attendanceId || !input.checkOutAt) {
+      throw new Error("Catatan absensi dan waktu pulang yang valid wajib disertakan.");
+    }
+    if (reason.length < 5 || reason.length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+    const { data, error } = await supabase.rpc("request_staff_attendance_checkout_correction", {
+      p_attendance_id: input.attendanceId,
+      p_requested_check_out_at: input.checkOutAt,
+      p_reason: reason
+    });
+    if (error) {
+      if (error.code === "PGRST202") {
+        throw new Error(
+          "Permintaan koreksi check-out belum tersedia di server. Terapkan migration koreksi check-out, lalu muat ulang halaman."
+        );
+      }
+      throw new Error(`Gagal mengajukan koreksi check-out: ${error.message}`);
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error("Supabase tidak mengembalikan permintaan koreksi check-out.");
     return mapAttendanceFromDb(row);
   }
   async createAbsence(input: CreateAbsenceInput): Promise<Attendance> {

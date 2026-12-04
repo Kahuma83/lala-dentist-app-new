@@ -559,6 +559,11 @@ export const AttendanceManager: React.FC = () => {
                               )}
                               {att.checkOutPhotoPath && <Camera className="w-3 h-3 text-emerald-600" />}
                             </div>
+                            {att.checkOutCorrectionPreviousAt && (
+                              <div className="text-[10px] font-medium text-emerald-700">
+                                Dikoreksi dari {formatAttendanceTime(att.checkOutCorrectionPreviousAt)}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <span className="text-slate-400 italic">Belum checkout</span>
@@ -583,7 +588,9 @@ export const AttendanceManager: React.FC = () => {
                                   setTargetAttendanceForCheckout(att);
                                   setCheckOutForm({
                                     attendanceId: att.id,
-                                    checkOutTime: att.scheduledEndAt || "17:00",
+                                    checkOutTime: att.checkOutCorrectionRequestedCheckOutAt
+                                      ? formatAttendanceTime(att.checkOutCorrectionRequestedCheckOutAt)
+                                      : att.scheduledEndAt || "17:00",
                                     method: AttendanceMethod.WEB,
                                     photoPath: "",
                                     notes: ""
@@ -780,6 +787,17 @@ export const AttendanceManager: React.FC = () => {
                 <div className="text-slate-500">
                   Waktu Check-In: {targetAttendanceForCheckout.actualCheckInAt}
                 </div>
+                {targetAttendanceForCheckout.actualCheckOutAt && (
+                  <div className="mt-1 text-slate-500">
+                    Waktu pulang tercatat: {formatAttendanceTime(targetAttendanceForCheckout.actualCheckOutAt)}
+                  </div>
+                )}
+                {targetAttendanceForCheckout.checkOutCorrectionRequestedCheckOutAt && (
+                  <div className="mt-1 font-semibold text-blue-700">
+                    Waktu pulang yang diajukan:{" "}
+                    {formatAttendanceTime(targetAttendanceForCheckout.checkOutCorrectionRequestedCheckOutAt)}
+                  </div>
+                )}
                 {targetAttendanceForCheckout.checkOutCorrectionReason && (
                   <div className="mt-2 text-amber-700">
                     Permintaan: {targetAttendanceForCheckout.checkOutCorrectionReason}
@@ -799,6 +817,7 @@ export const AttendanceManager: React.FC = () => {
                   placeholder="HH:mm (misal 14:05)"
                   value={checkOutForm.checkOutTime}
                   onChange={(e) => setCheckOutForm({ ...checkOutForm, checkOutTime: e.target.value })}
+                  readOnly={Boolean(targetAttendanceForCheckout.checkOutCorrectionRequestedCheckOutAt)}
                   className="w-full text-xs border border-slate-200 rounded-lg p-2.5 focus:ring-2 focus:ring-amber-500/20 font-mono"
                   id="checkout-time-input"
                 />

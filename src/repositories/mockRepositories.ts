@@ -60,6 +60,7 @@ import { calculatePayrollTax } from "../utils/payrollTax";
 import { getDoctorShareBaseAmount } from "../utils/labCompensation";
 import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
 import {
+  formatAttendanceTime,
   getOperationalDateString,
   isValidCalendarDateString,
   toOperationalDateTime
@@ -8956,24 +8957,47 @@ export class MockAttendanceRepository implements AttendanceRepository {
       throw new Error("Hanya Super Admin yang dapat menyetujui koreksi check-out.");
     }
     const attendance = db.attendances.find((row) => row.id === input.attendanceId);
-    if (!attendance || attendance.checkOutCorrectionStatus !== "PENDING" || attendance.actualCheckOutAt) {
+    if (!attendance || attendance.checkOutCorrectionStatus !== "PENDING") {
       throw new Error("Permintaan koreksi check-out tidak ditemukan atau sudah diproses.");
     }
-    const checkOutAt = input.checkOutAt.includes("T")
-      ? new Intl.DateTimeFormat("en-GB", {
-        timeZone: "Asia/Jakarta",
-        hour: "2-digit",
-        minute: "2-digit",
-        hourCycle: "h23"
-      }).format(new Date(input.checkOutAt))
-      : input.checkOutAt;
-    if (parseTimeToMinutes(checkOutAt) < parseTimeToMinutes(attendance.actualCheckInAt || "")) {
+    const isRecordedCheckOutCorrection = Boolean(
+      attendance.actualCheckOutAt && attendance.checkOutCorrectionRequestedCheckOutAt
+    );
+    if (attendance.actualCheckOutAt && !isRecordedCheckOutCorrection) {
+      throw new Error("Koreksi hanya dapat disetujui untuk check-out yang belum tercatat atau memiliki permintaan koreksi.");
+    }
+    const overtime = db.overtimes.find((row) => row.attendanceId === attendance.id);
+    if (isRecordedCheckOutCorrection && overtime && overtime.status !== OvertimeStatus.DETECTED) {
+      throw new Error("Jam pulang tidak dapat dikoreksi setelah lembur diajukan atau diproses.");
+    }
+    const checkOutAt = input.checkOutAt;
+    const requestedAt = new Date(checkOutAt);
+    const currentCheckoutAt = attendance.actualCheckOutAt;
+    if (Number.isNaN(requestedAt.getTime())) {
+      throw new Error("Waktu checkout koreksi tidak valid.");
+    }
+    const nowTime = new Date(AppClock.nowISO()).getTime();
+    if (requestedAt.getTime() < new Date(attendance.actualCheckInAt || "").getTime()) {
       throw new Error("Waktu checkout tidak boleh sebelum waktu check-in.");
     }
-    attendance.actualCheckOutAt = checkOutAt;
+    if (getOperationalDateString(checkOutAt) !== attendance.date || requestedAt.getTime() > nowTime) {
+      throw new Error("Waktu pulang koreksi harus pada tanggal absensi dan tidak boleh di masa depan.");
+    }
+    if (
+      isRecordedCheckOutCorrection &&
+      new Date(attendance.checkOutCorrectionRequestedCheckOutAt || "").getTime() !== requestedAt.getTime()
+    ) {
+      throw new Error("Waktu yang disetujui harus sama dengan waktu pada permintaan koreksi.");
+    }
+    attendance.actualCheckOutAt = isRecordedCheckOutCorrection
+      ? checkOutAt
+      : formatAttendanceTime(checkOutAt);
+    attendance.checkOutCorrectionPreviousAt = isRecordedCheckOutCorrection
+      ? currentCheckoutAt
+      : null;
     attendance.earlyCheckoutMinutes = Math.max(
       0,
-      parseTimeToMinutes(attendance.scheduledEndAt) - parseTimeToMinutes(checkOutAt)
+      parseTimeToMinutes(attendance.scheduledEndAt) - parseTimeToMinutes(formatAttendanceTime(checkOutAt))
     );
     attendance.checkOutCorrectionStatus = "APPROVED";
     attendance.checkOutCorrectionApprovedAt = AppClock.nowISO();
@@ -8985,6 +9009,78 @@ export class MockAttendanceRepository implements AttendanceRepository {
     }
     attendance.updatedAt = AppClock.nowISO();
     attendance.updatedBy = input.actorId || "system";
+    if (isRecordedCheckOutCorrection && overtime) {
+      const scheduledEnd = new Date(toOperationalDateTime(attendance.date, attendance.scheduledEndAt.slice(0, 5)));
+      const overtimeMinutes = Math.max(
+        0,
+        Math.floor((requestedAt.getTime() - scheduledEnd.getTime()) / 60_000)
+      );
+      if (overtimeMinutes === 0) {
+        db.overtimes = db.overtimes.filter((row) => row.id !== overtime.id);
+      } else {
+        overtime.actualEndAt = formatAttendanceTime(checkOutAt);
+        overtime.overtimeMinutes = overtimeMinutes;
+        overtime.overtimeHours = Number((overtimeMinutes / 60).toFixed(2));
+        overtime.updatedAt = AppClock.nowISO();
+        overtime.updatedBy = input.actorId || "system";
+      }
+    }
+    db.saveToStorage();
+    return JSON.parse(JSON.stringify(attendance));
+  }
+
+  async requestCheckOutCorrection(
+    input: { attendanceId: string; checkOutAt: string; reason: string },
+    currentUserRole?: UserRole,
+    currentStaffId?: string | null
+  ): Promise<Attendance> {
+    const allowedRoles: UserRole[] = [
+      UserRole.BRANCH_ADMIN,
+      UserRole.DOCTOR,
+      UserRole.DOCTOR_ASSISTANT,
+      UserRole.OB
+    ];
+    if (!currentUserRole || !allowedRoles.includes(currentUserRole)) {
+      throw new Error("Hanya staf yang dapat mengajukan koreksi check-out.");
+    }
+    const reason = input.reason.trim();
+    if (!input.attendanceId || !input.checkOutAt || reason.length < 5 || reason.length > 500) {
+      throw new Error("Catatan absensi, waktu pulang, dan alasan 5 sampai 500 karakter wajib diisi.");
+    }
+    const attendance = db.attendances.find((row) => row.id === input.attendanceId);
+    if (!attendance || !currentStaffId || attendance.staffId !== currentStaffId) {
+      throw new Error("Catatan absensi milik akun ini tidak ditemukan.");
+    }
+    if (!attendance.actualCheckOutAt) {
+      throw new Error("Check-out belum tercatat; ajukan koreksi hanya jika sudah ada waktu pulang yang salah.");
+    }
+    if (attendance.checkOutCorrectionStatus === "PENDING") {
+      throw new Error("Permintaan koreksi check-out ini masih menunggu persetujuan.");
+    }
+    const requestedAt = new Date(input.checkOutAt);
+    if (Number.isNaN(requestedAt.getTime())) throw new Error("Waktu pulang koreksi tidak valid.");
+    const nowTime = new Date(AppClock.nowISO()).getTime();
+    if (requestedAt.getTime() < new Date(attendance.actualCheckInAt || "").getTime()) {
+      throw new Error("Waktu checkout tidak boleh sebelum waktu check-in.");
+    }
+    if (getOperationalDateString(input.checkOutAt) !== attendance.date || requestedAt.getTime() > nowTime) {
+      throw new Error("Waktu pulang koreksi harus pada tanggal absensi dan tidak boleh di masa depan.");
+    }
+    if (formatAttendanceTime(input.checkOutAt) === formatAttendanceTime(attendance.actualCheckOutAt)) {
+      throw new Error("Jam pulang yang diajukan sama dengan waktu yang sudah tercatat.");
+    }
+    const overtime = db.overtimes.find((row) => row.attendanceId === attendance.id);
+    if (overtime && overtime.status !== OvertimeStatus.DETECTED) {
+      throw new Error("Jam pulang tidak dapat dikoreksi setelah lembur diajukan atau diproses.");
+    }
+    attendance.checkOutCorrectionStatus = "PENDING";
+    attendance.checkOutCorrectionRequestedAt = AppClock.nowISO();
+    attendance.checkOutCorrectionRequestedBy = currentStaffId;
+    attendance.checkOutCorrectionRequestedCheckOutAt = requestedAt.toISOString();
+    attendance.checkOutCorrectionReason = reason;
+    attendance.updatedAt = AppClock.nowISO();
+    attendance.updatedBy = currentStaffId;
+    db.saveToStorage();
     return JSON.parse(JSON.stringify(attendance));
   }
 
@@ -9258,6 +9354,11 @@ export class MockOvertimeRepository implements OvertimeRepository {
     }
     if (record.status !== OvertimeStatus.DETECTED) {
       throw new Error(`Overtime record dengan status ${record.status} tidak dapat disubmit`);
+    }
+    if (db.attendances.some((attendance) =>
+      attendance.id === record.attendanceId && attendance.checkOutCorrectionStatus === "PENDING"
+    )) {
+      throw new Error("Lembur belum dapat diajukan karena koreksi jam pulang masih menunggu persetujuan.");
     }
 
     record.status = OvertimeStatus.SUBMITTED;

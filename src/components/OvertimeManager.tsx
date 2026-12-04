@@ -26,6 +26,7 @@ export const OvertimeManager: React.FC = () => {
     selectedBranchId,
     branches,
     staff,
+    attendances,
     attendanceRepo,
     overtimes,
     overtimeRepo,
@@ -514,6 +515,11 @@ export const OvertimeManager: React.FC = () => {
                 filteredOvertimes.map((ot) => {
                   const stf = staff.find(s => s.id === ot.staffId);
                   const branch = branches.find(b => b.id === ot.branchId);
+                  const hasPendingCheckoutCorrection = attendances.some(
+                    (attendance) =>
+                      attendance.id === ot.attendanceId &&
+                      attendance.checkOutCorrectionStatus === "PENDING"
+                  );
                   const actualEndTime = /^\d{2}:\d{2}$/.test(ot.actualEndAt)
                     ? ot.actualEndAt
                     : getOperationalTimeString(ot.actualEndAt);
@@ -599,7 +605,15 @@ export const OvertimeManager: React.FC = () => {
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
-                          {(isBranchAdmin || isSuperAdmin) && ot.status === OvertimeStatus.DETECTED && (
+                          {(isBranchAdmin || isSuperAdmin) && ot.status === OvertimeStatus.DETECTED && hasPendingCheckoutCorrection && (
+                            <span
+                              className="text-[10px] font-semibold text-amber-700"
+                              title="Ajukan lembur setelah koreksi jam pulang disetujui."
+                            >
+                              Menunggu koreksi jam pulang
+                            </span>
+                          )}
+                          {(isBranchAdmin || isSuperAdmin) && ot.status === OvertimeStatus.DETECTED && !hasPendingCheckoutCorrection && (
                             <button
                               onClick={() => handleSubmitOvertime(ot.id)}
                               disabled={isSubmitting}
