@@ -8349,6 +8349,20 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     if (serviceName && serviceName.length > 120) {
       throw new Error("Nama tindakan maksimal 120 karakter.");
     }
+    if (serviceName) {
+      const { data: consultationServices, error: consultationServicesError } = await supabase
+        .from("master_services")
+        .select("name")
+        .eq("code", "CONSULTATION");
+      if (consultationServicesError) {
+        throw new Error(`Gagal memeriksa layanan konsultasi untuk tarif referral: ${consultationServicesError.message}`);
+      }
+      if ((consultationServices || []).some((service: any) =>
+        normalizeReferralServiceName(service.name) === normalizeReferralServiceName(serviceName)
+      )) {
+        throw new Error("Konsultasi tidak dapat diatur sebagai tindakan insentif referral.");
+      }
+    }
     const existingRates = await this.getReferralIncentiveRates();
     const sourceRate = (data.id && existingRates.find((rate) => rate.id === data.id)) ||
       existingRates.find((rate) =>
@@ -8413,6 +8427,17 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     if (!isValidUUID(data.serviceId)) {
       throw new Error("Layanan tindakan untuk insentif asisten tidak valid.");
     }
+    const { data: service, error: serviceError } = await supabase
+      .from("master_services")
+      .select("code")
+      .eq("id", data.serviceId)
+      .single();
+    if (serviceError || !service) {
+      throw new Error(`Gagal memeriksa layanan untuk insentif asisten: ${serviceError?.message || "layanan tidak ditemukan"}`);
+    }
+    if (service.code === "CONSULTATION") {
+      throw new Error("Konsultasi tidak dapat diatur sebagai tindakan insentif asisten.");
+    }
     if (!Number.isSafeInteger(data.amount) || data.amount <= 0) {
       throw new Error("Nominal insentif tindakan asisten harus berupa Rupiah bulat lebih besar dari nol.");
     }
@@ -8468,7 +8493,7 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     const baseAmount = allocations.get(linkedItems[0].id) || 0;
     const { data: service, error: serviceError } = await supabase
       .from("master_services")
-      .select("requires_lab")
+      .select("code, requires_lab")
       .eq("id", job.service_id)
       .single();
     if (serviceError || !service) {
@@ -8516,6 +8541,7 @@ export class SupabaseCompensationRepository implements CompensationRepository {
         && rule.ruleTypeSnapshot !== "BASE_SALARY"
         && rule.ruleTypeSnapshot !== "DOCTOR_SITTING_FEE"
         && rule.ruleTypeSnapshot !== "TAX_PERCENTAGE"
+        && !(service.code === "CONSULTATION" && rule.staffId === job.pic_assistant_id)
         && (!rule.serviceId || rule.serviceId === job.service_id)
         && (!rule.branchId || rule.branchId === job.branch_id)
         && (!rule.effectiveStartDate || rule.effectiveStartDate <= treatmentDate)

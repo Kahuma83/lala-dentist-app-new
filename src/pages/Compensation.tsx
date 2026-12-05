@@ -196,6 +196,21 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   const isEmployeePortal = employeePortal && (
     currentUser?.role === UserRole.BRANCH_ADMIN || isAssistant
   );
+  const consultationServiceIds = new Set(
+    services.filter((service) => service.code === "CONSULTATION").map((service) => service.id)
+  );
+  const consultationServiceNames = new Set(
+    services
+      .filter((service) => service.code === "CONSULTATION")
+      .map((service) => normalizeReferralServiceName(service.name))
+  );
+  const selectedCompensationStaff = staffList.find((staff) => staff.id === formStaffId);
+  const selectedStaffIsAssistantOrBranchAdmin =
+    selectedCompensationStaff?.position === StaffPosition.ASSISTANT ||
+    selectedCompensationStaff?.position === StaffPosition.BRANCH_ADMIN;
+  const ruleFormServices = selectedStaffIsAssistantOrBranchAdmin
+    ? services.filter((service) => service.code !== "CONSULTATION")
+    : services;
 
   const periodAccruals = useMemo(
     () => filterAccrualsByPeriod(accruals, accrualPeriod, accrualPeriodDate),
@@ -433,6 +448,16 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       (includeReferralRate && referralServiceName && referralServiceName.length > 120)
     ) {
       setFormError("Mohon lengkapi semua field dengan benar");
+      return;
+    }
+    if (
+      selectedStaffIsAssistantOrBranchAdmin &&
+      selectedRuleTypes.some((type) =>
+        (type === "PERCENTAGE" || type === "FIXED_PER_TREATMENT") &&
+        consultationServiceIds.has(formServiceIds[type])
+      )
+    ) {
+      setFormError("Konsultasi tidak dapat diatur sebagai tindakan insentif asisten/admin.");
       return;
     }
 
@@ -1240,9 +1265,12 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                           <button
                             type="button"
                             onClick={() => openReferralRateModal(rates[0])}
+                            disabled={consultationServiceNames.has(normalizeReferralServiceName(rates[0].serviceName))}
                             className="rounded-md border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
                           >
-                            Ubah
+                            {consultationServiceNames.has(normalizeReferralServiceName(rates[0].serviceName))
+                              ? "Dinonaktifkan"
+                              : "Ubah"}
                           </button>
                         </td>
                       </tr>
@@ -1271,7 +1299,9 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                 <button
                   type="button"
                   onClick={() => openAssistantRateModal()}
-                  disabled={services.every((service) => assistantTreatmentRates.some((rate) => rate.serviceId === service.id))}
+                  disabled={services
+                    .filter((service) => service.code !== "CONSULTATION")
+                    .every((service) => assistantTreatmentRates.some((rate) => rate.serviceId === service.id))}
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-[10px] font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -1308,9 +1338,10 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                           <button
                             type="button"
                             onClick={() => openAssistantRateModal(rate)}
-                            className="rounded-md border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
+                            disabled={consultationServiceIds.has(rate.serviceId)}
+                            className="rounded-md border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            Ubah
+                            {consultationServiceIds.has(rate.serviceId) ? "Dinonaktifkan" : "Ubah"}
                           </button>
                         </td>
                       </tr>
@@ -1797,8 +1828,14 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                                 >
                                   <option value="">Tarif dasar — tindakan lain</option>
                                   {[...new Set([
-                                    ...services.map((service) => service.name),
-                                    ...referralRates.map((rate) => rate.serviceName).filter((name): name is string => Boolean(name))
+                                    ...services
+                                      .filter((service) => service.code !== "CONSULTATION")
+                                      .map((service) => service.name),
+                                    ...referralRates
+                                      .map((rate) => rate.serviceName)
+                                      .filter((name): name is string =>
+                                        Boolean(name) && !consultationServiceNames.has(normalizeReferralServiceName(name))
+                                      )
                                   ])].map((name) => (
                                     <option key={name} value={name}>{name}</option>
                                   ))}
@@ -1874,7 +1911,14 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                                   className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
                                 >
                                   <option value="">Semua layanan tindakan</option>
-                                  {services.map((service) => (
+                                  {editingRule &&
+                                    selectedStaffIsAssistantOrBranchAdmin &&
+                                    consultationServiceIds.has(formServiceIds[serviceType]) && (
+                                      <option value={formServiceIds[serviceType]} disabled>
+                                        Konsultasi (insentif dinonaktifkan)
+                                      </option>
+                                    )}
+                                  {ruleFormServices.map((service) => (
                                     <option key={service.id} value={service.id}>
                                       {service.name} (Dasar: Rp {service.basePrice.toLocaleString("id-ID")})
                                     </option>
@@ -1981,6 +2025,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                 >
                   <option value="">Pilih tindakan</option>
                   {services
+                    .filter((service) => service.code !== "CONSULTATION")
                     .filter((service) => editingAssistantRate?.serviceId === service.id ||
                       !assistantTreatmentRates.some((rate) => rate.serviceId === service.id))
                     .map((service) => (
