@@ -22,6 +22,8 @@ Sebelum deploy input harga final tindakan dokter eksternal, cadangkan database d
 
 Sebelum deploy penetapan PIC untuk tindakan dokter eksternal, cadangkan database dan terapkan `supabase/manual-migrations/20270318000000_external_treatment_pic_assignment.sql` melalui SQL Editor. Super Admin dan Asisten Cabang hanya dapat menetapkan PIC pada kunjungan dokter eksternal; akses Asisten tetap terbatas ke cabangnya.
 
+Sebelum deploy koreksi dokter pengganti pada cuti dokter yang sudah disetujui, cadangkan database dan terapkan `supabase/manual-migrations/20270319000000_correct_approved_doctor_external_replacement.sql` melalui SQL Editor. Koreksi hanya berlaku pada cabang di pengajuan, mempertahankan status cuti, dan menyimpan audit alasan, aktor, jadwal, serta dokter eksternal. Jangan gunakan `supabase db push` untuk migration manual ini.
+
 Laporan uang keriting Owner mencakup semua cabang. Admin Cabang hanya dapat melihat dan mencatat saldo awal, setoran, serta pengeluaran untuk cabang yang menjadi kewenangannya; akses ini tetap divalidasi oleh fungsi database.
 
 Sebelum merge migration ke `main`, tambahkan secrets berikut di **GitHub → Settings → Secrets and variables → Actions → New repository secret**:
