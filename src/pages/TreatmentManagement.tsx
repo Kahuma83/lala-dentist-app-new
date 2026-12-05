@@ -181,6 +181,13 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
     canFinalizeTreatment(treatment)
     || (Boolean(treatment.externalDoctorId)
       && (currentUser?.role === UserRole.DOCTOR_ASSISTANT || currentUser?.role === UserRole.SUPER_ADMIN));
+  const canRecordFinalTreatmentPrice = (treatment: TreatmentJob) =>
+    treatment.externalDoctorId
+      ? canFinalizeTreatment(treatment)
+        || currentUser?.role === UserRole.SUPER_ADMIN
+        || (currentUser?.role === UserRole.DOCTOR_ASSISTANT
+          && isBranchMatch(currentUser.assignedBranchId, treatment.branchId, branches))
+      : canFinalizeTreatment(treatment);
   const canRequestLabOrder = (treatment: TreatmentJob) => {
     const service = services.find((item) => item.id === treatment.serviceId);
     return currentUser?.role === UserRole.DOCTOR
@@ -1110,7 +1117,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
     if (!completable.length || !canFinishTogether || completable.some((treatment) => !canCompleteTreatment(treatment))) return;
     setError(null);
     setFinalTreatmentPrices(Object.fromEntries(completable
-      .filter((treatment) => canFinalizeTreatment(treatment))
+      .filter(canRecordFinalTreatmentPrice)
       .map((treatment) => [treatment.id, String(treatment.priceSnapshot ?? 0)])));
     setFinalPricePatientApprovalConfirmed(false);
     setPlanAwaitingCompletion({ visitId, treatments: visitTreatments });
@@ -1119,7 +1126,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   const requestCompleteTreatment = (treatment: TreatmentJob) => {
     if (!canCompleteTreatment(treatment) || !canCompleteNow(treatment)) return;
     setError(null);
-    setFinalTreatmentPrices(canFinalizeTreatment(treatment)
+    setFinalTreatmentPrices(canRecordFinalTreatmentPrice(treatment)
       ? { [treatment.id]: String(treatment.priceSnapshot ?? 0) }
       : {});
     setFinalPricePatientApprovalConfirmed(false);
@@ -1130,13 +1137,13 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
     if (!planAwaitingCompletion || processingVisitId || completingTreatment) return;
     const { visitId, treatments: visitTreatments } = planAwaitingCompletion;
     const completable = visitTreatments.filter(canCompleteNow);
-    const doctorTreatments = completable.filter((treatment) => canFinalizeTreatment(treatment));
-    if (doctorTreatments.length > 0 && !finalPricePatientApprovalConfirmed) {
+    const priceFinalizedTreatments = completable.filter(canRecordFinalTreatmentPrice);
+    if (priceFinalizedTreatments.length > 0 && !finalPricePatientApprovalConfirmed) {
       setError("Konfirmasi persetujuan pasien atas harga final sebelum tindakan wajib dicatat.");
       return;
     }
     const finalPrices = new Map<string, number>();
-    for (const treatment of doctorTreatments) {
+    for (const treatment of priceFinalizedTreatments) {
       const price = Number(finalTreatmentPrices[treatment.id]);
       if (finalTreatmentPrices[treatment.id]?.trim() === ""
         || !Number.isSafeInteger(price)
@@ -2186,21 +2193,24 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                     {planAwaitingCompletion.treatments
                       .filter((treatment) =>
                         canCompleteNow(treatment)
-                        && canFinalizeTreatment(treatment)
+                        && canRecordFinalTreatmentPrice(treatment)
                       )
                       .map((treatment) => (
                         <label key={treatment.id} className="block rounded-lg border border-slate-200 bg-white p-3 font-semibold text-slate-700">
-                          Harga final — {treatment.serviceNameSnapshot} (Rp)
+                          {treatment.externalDoctorId ? "Harga final dokter eksternal" : "Harga final"} — {treatment.serviceNameSnapshot} (Rp)
                           <input
                             type="number"
                             min="0"
                             max={Number.MAX_SAFE_INTEGER}
                             step="1"
                             value={finalTreatmentPrices[treatment.id] ?? ""}
-                            onChange={(event) => setFinalTreatmentPrices((current) => ({
-                              ...current,
-                              [treatment.id]: event.target.value
-                            }))}
+                            onChange={(event) => {
+                              setFinalTreatmentPrices((current) => ({
+                                ...current,
+                                [treatment.id]: event.target.value
+                              }));
+                              setFinalPricePatientApprovalConfirmed(false);
+                            }}
                             required
                             className="mt-1 w-full rounded-lg border border-slate-200 p-2 text-sm text-slate-800 focus:ring-2 focus:ring-teal-500"
                           />
@@ -2211,7 +2221,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                       ))}
                     {planAwaitingCompletion.treatments.some((treatment) =>
                       canCompleteNow(treatment)
-                      && canFinalizeTreatment(treatment)
+                      && canRecordFinalTreatmentPrice(treatment)
                     ) && (
                       <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] leading-relaxed text-amber-950">
                         <input
@@ -2221,12 +2231,12 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                           className="mt-0.5 h-4 w-4 shrink-0 accent-amber-600"
                         />
                         <span>
-                          Saya mengonfirmasi harga final telah dijelaskan dan disetujui pasien sebelum tindakan dilakukan. Pencatatan ini dilakukan setelah tindakan selesai.
+                          Saya mengonfirmasi harga final yang ditetapkan dokter telah dijelaskan dan disetujui pasien sebelum tindakan dilakukan. Pencatatan ini dilakukan setelah tindakan selesai.
                         </span>
                       </label>
                     )}
                     <p className="rounded-lg border border-[#eadbb9] bg-[#faf6ec] p-3 text-[#735b20]">
-                      Pemakaian stok, harga final, dan pencatatan selesai akan disimpan per tindakan.
+                      Harga final yang disetujui pasien akan menjadi nilai tagihan. Pemakaian stok dan penyelesaian disimpan per tindakan.
                     </p>
                     {error && (
                       <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-700">
@@ -2270,11 +2280,11 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                   disabled={confirmingWorkflowAction || Boolean(planAwaitingCompletion && (
                     (planAwaitingCompletion.treatments.some((treatment) =>
                       canCompleteNow(treatment)
-                      && canFinalizeTreatment(treatment)
+                      && canRecordFinalTreatmentPrice(treatment)
                     ) && !finalPricePatientApprovalConfirmed)
                     || planAwaitingCompletion.treatments.some((treatment) =>
                       canCompleteNow(treatment)
-                      && canFinalizeTreatment(treatment)
+                      && canRecordFinalTreatmentPrice(treatment)
                       && (finalTreatmentPrices[treatment.id]?.trim() === ""
                         || !Number.isSafeInteger(Number(finalTreatmentPrices[treatment.id]))
                         || Number(finalTreatmentPrices[treatment.id]) < 0
@@ -2288,7 +2298,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                     : planAwaitingCompletion
                       ? planAwaitingCompletion.treatments.some((treatment) =>
                         canCompleteNow(treatment)
-                        && canFinalizeTreatment(treatment)
+                        && canRecordFinalTreatmentPrice(treatment)
                       )
                         ? "Catat Harga & Selesaikan"
                         : "Selesaikan Tindakan"
@@ -3241,7 +3251,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                       ? "Menyelesaikan..."
                       : selectedTreatment.status === TreatmentJobStatus.MENUNGGU_LAB
                         ? "Selesaikan Setelah Lab Kembali"
-                      : canFinalizeTreatment(selectedTreatment)
+                      : canRecordFinalTreatmentPrice(selectedTreatment)
                         ? "Selesaikan & Catat Harga Final"
                         : "Selesaikan & Kurangi Stok"}
                   </button>
