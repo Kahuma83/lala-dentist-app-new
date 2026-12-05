@@ -6061,6 +6061,12 @@ export class MockCompensationRepository implements CompensationRepository {
     if (serviceName && serviceName.length > 120) {
       throw new Error("Nama tindakan maksimal 120 karakter.");
     }
+    if (serviceName && db.services.some((service) =>
+      service.code === "CONSULTATION" &&
+      normalizeReferralServiceName(service.name) === normalizeReferralServiceName(serviceName)
+    )) {
+      throw new Error("Konsultasi tidak dapat diatur sebagai tindakan insentif referral.");
+    }
     const sourceRate = (data.id && db.referralIncentiveRates.find((rate) => rate.id === data.id)) ||
       db.referralIncentiveRates.find((rate) =>
         rate.staffPosition === data.staffPosition &&
@@ -6121,6 +6127,11 @@ export class MockCompensationRepository implements CompensationRepository {
     }
     if (!data.serviceId || !db.services.some((service: MasterService) => service.id === data.serviceId)) {
       throw new Error("Layanan tindakan untuk insentif asisten tidak ditemukan.");
+    }
+    if (db.services.some((service: MasterService) =>
+      service.id === data.serviceId && service.code === "CONSULTATION"
+    )) {
+      throw new Error("Konsultasi tidak dapat diatur sebagai tindakan insentif asisten.");
     }
     if (!Number.isSafeInteger(data.amount) || data.amount <= 0) {
       throw new Error("Nominal insentif tindakan asisten harus berupa Rupiah bulat lebih besar dari nol.");
@@ -6251,6 +6262,7 @@ export class MockCompensationRepository implements CompensationRepository {
       );
       for (const rule of assistantRules) {
         if (rule.ruleTypeSnapshot === "BASE_SALARY" || rule.ruleTypeSnapshot === "DOCTOR_SITTING_FEE" || rule.ruleTypeSnapshot === "TAX_PERCENTAGE") continue;
+        if (service.code === "CONSULTATION") continue;
         if (rule.serviceId && rule.serviceId !== job.serviceId) continue;
 
         let amount = 0;
@@ -6318,8 +6330,10 @@ export class MockCompensationRepository implements CompensationRepository {
       ) {
         const referralCandidate = visitJobs
           .map((candidate) => {
+            const candidateService = db.services.find((service: MasterService) => service.id === candidate.serviceId);
+            if (candidateService?.code === "CONSULTATION") return null;
             const serviceName = candidate.serviceNameSnapshot
-              || db.services.find((service: MasterService) => service.id === candidate.serviceId)?.name;
+              || candidateService?.name;
             const serviceKey = normalizeReferralServiceName(serviceName);
             const rate = db.referralIncentiveRates.find((candidateRate) =>
               candidateRate.isActive &&
@@ -6362,6 +6376,8 @@ export class MockCompensationRepository implements CompensationRepository {
       if (!assistantExists) {
         const assistantCandidate = visitJobs
           .map((candidate) => {
+            const candidateService = db.services.find((service: MasterService) => service.id === candidate.serviceId);
+            if (candidateService?.code === "CONSULTATION") return null;
             const assistant = db.staff.find((staff: Staff) =>
               (staff.id === candidate.picAssistantId || staff.userAccountId === candidate.picAssistantId) &&
               staff.position === StaffPosition.ASSISTANT &&

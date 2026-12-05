@@ -257,7 +257,11 @@ describe("Phase 6: Compensation, Payroll & Master Configuration Test Suite", () 
       amount: 17000,
       isActive: true
     }, UserRole.SUPER_ADMIN);
-    const higherRateService = db.services.find((service) => service.id !== treatment.serviceId)!;
+    const higherRateService = db.services.find((service) =>
+      service.id !== treatment.serviceId &&
+      service.id !== db.treatmentJobs.find((job) => job.id === "treatment-job-2")?.serviceId &&
+      service.code !== "CONSULTATION"
+    )!;
     await compRepo.saveReferralIncentiveRate({
       staffPosition: StaffPosition.ASSISTANT,
       serviceName: higherRateService.name,
@@ -410,6 +414,148 @@ describe("Phase 6: Compensation, Payroll & Master Configuration Test Suite", () 
       sourceId: `referral:visit:${visit.id}`,
       staffId: referringStaff.id
     });
+  });
+
+  it("does not accrue assistant or referral incentives for a consultation-only visit", async () => {
+    const db = MockDatabase.getInstance();
+    const treatment = db.treatmentJobs.find((job) => job.id === "treatment-job-1")!;
+    const consultation = db.services.find((service) => service.code === "CONSULTATION")!;
+    const visit = db.visits.find((candidate) => candidate.id === treatment.visitId)!;
+    const booking = db.bookings.find((candidate) => candidate.id === visit.bookingId)!;
+    const referringAssistant = db.staff.find((staff) => staff.id === "staff-ast-clary")!;
+    const secondTreatment = db.treatmentJobs.find((job) => job.id === "treatment-job-2")!;
+    db.accruals.splice(0, db.accruals.length, ...db.accruals.filter((accrual) => accrual.sourceId !== treatment.id));
+    secondTreatment.status = TreatmentJobStatus.DIBATALKAN;
+    treatment.serviceId = consultation.id;
+    treatment.serviceNameSnapshot = consultation.name;
+    booking.referringStaffId = referringAssistant.id;
+    db.rules.push({
+      id: "consultation-assistant-fixed-rule",
+      staffId: treatment.picAssistantId!,
+      name: "Konsultasi flat",
+      ruleTypeSnapshot: "FIXED_PER_TREATMENT",
+      valueSnapshot: 15000,
+      isActive: true,
+      serviceId: consultation.id,
+      branchId: treatment.branchId,
+      createdAt: AppClock.nowISO(),
+      updatedAt: AppClock.nowISO()
+    });
+    db.assistantTreatmentIncentiveRates.push({
+      id: "consultation-assistant-shared-rate",
+      serviceId: consultation.id,
+      amount: 12000,
+      isActive: true,
+      createdAt: AppClock.nowISO(),
+      updatedAt: AppClock.nowISO()
+    });
+    db.referralIncentiveRates.push({
+      id: "consultation-referral-rate",
+      staffPosition: StaffPosition.ASSISTANT,
+      serviceName: consultation.name,
+      amount: 18000,
+      isActive: true,
+      createdAt: AppClock.nowISO(),
+      updatedAt: AppClock.nowISO()
+    });
+
+    await treatmentRepo.completeTreatmentJob(treatment.id);
+    await createPaidInvoiceForTreatment(treatment.id);
+    await compRepo.calculateAndAccrueForTreatment(treatment.id);
+
+    expect(db.accruals.filter((accrual) =>
+      accrual.staffId === treatment.picAssistantId ||
+      accrual.ruleIdSnapshot === "STAFF_VISIT_REFERRAL_RP3000_V1"
+    )).toHaveLength(0);
+    await expect(compRepo.saveAssistantTreatmentIncentiveRate({
+      serviceId: consultation.id,
+      amount: 1000,
+      isActive: true
+    }, UserRole.SUPER_ADMIN)).rejects.toThrow("Konsultasi tidak dapat diatur");
+    await expect(compRepo.saveReferralIncentiveRate({
+      staffPosition: StaffPosition.ASSISTANT,
+      serviceName: consultation.name,
+      amount: 1000,
+      isActive: true
+    }, UserRole.SUPER_ADMIN)).rejects.toThrow("Konsultasi tidak dapat diatur");
+  });
+
+  it("keeps non-consultation incentives when the same visit also contains a consultation", async () => {
+    const db = MockDatabase.getInstance();
+    const consultationJob = db.treatmentJobs.find((job) => job.id === "treatment-job-1")!;
+    const otherJob = db.treatmentJobs.find((job) => job.id === "treatment-job-2")!;
+    const consultation = db.services.find((service) => service.code === "CONSULTATION")!;
+    const assistant = db.staff.find((staff) => staff.id === "staff-ast-clary")!;
+    db.accruals.splice(0, db.accruals.length, ...db.accruals.filter((accrual) => accrual.sourceId !== consultationJob.id));
+    db.rules.splice(0, db.rules.length, ...db.rules.filter((rule) => rule.staffId !== assistant.userAccountId));
+    const visit = db.visits.find((candidate) => candidate.id === consultationJob.visitId)!;
+    const booking = db.bookings.find((candidate) => candidate.id === visit.bookingId)!;
+    consultationJob.serviceId = consultation.id;
+    consultationJob.serviceNameSnapshot = consultation.name;
+    consultationJob.picAssistantId = assistant.userAccountId;
+    otherJob.picAssistantId = assistant.userAccountId;
+    booking.referringStaffId = assistant.id;
+    db.assistantTreatmentIncentiveRates.push(
+      {
+        id: "consultation-assistant-shared-rate",
+        serviceId: consultation.id,
+        amount: 50000,
+        isActive: true,
+        createdAt: AppClock.nowISO(),
+        updatedAt: AppClock.nowISO()
+      },
+      {
+        id: "other-service-assistant-shared-rate",
+        serviceId: otherJob.serviceId,
+        amount: 12000,
+        isActive: true,
+        createdAt: AppClock.nowISO(),
+        updatedAt: AppClock.nowISO()
+      }
+    );
+    db.referralIncentiveRates.push({
+      id: "consultation-referral-rate",
+      staffPosition: StaffPosition.ASSISTANT,
+      serviceName: consultation.name,
+      amount: 50000,
+      isActive: true,
+      createdAt: AppClock.nowISO(),
+      updatedAt: AppClock.nowISO()
+    });
+    db.referralIncentiveRates.push({
+      id: "other-service-referral-base-rate",
+      staffPosition: StaffPosition.ASSISTANT,
+      serviceName: null,
+      amount: 3000,
+      isActive: true,
+      createdAt: AppClock.nowISO(),
+      updatedAt: AppClock.nowISO()
+    });
+
+    await treatmentRepo.completeTreatmentJob(consultationJob.id);
+    await treatmentRepo.startTreatmentJob(otherJob.id);
+    await treatmentRepo.completeTreatmentJob(otherJob.id);
+    await createPaidInvoiceForTreatment(consultationJob.id);
+    await createPaidInvoiceForTreatment(otherJob.id);
+    await compRepo.calculateAndAccrueForTreatment(consultationJob.id);
+
+    expect(db.accruals).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        ruleIdSnapshot: "ASSISTANT_TREATMENT_BASE_V1",
+        amount: 12000,
+        sourceId: otherJob.id
+      }),
+      expect.objectContaining({
+        ruleIdSnapshot: "STAFF_VISIT_REFERRAL_RP3000_V1",
+        amount: 3000,
+        sourceId: `referral:visit:${visit.id}:treatment:${otherJob.id}`
+      })
+    ]));
+    expect(db.accruals.some((accrual) =>
+      accrual.sourceId === consultationJob.id &&
+      (accrual.ruleIdSnapshot === "ASSISTANT_TREATMENT_BASE_V1" ||
+        accrual.ruleIdSnapshot === "STAFF_VISIT_REFERRAL_RP3000_V1")
+    )).toBe(false);
   });
 
   it("Test 7: Generate monthly payroll compiles base salary and accruals accurately", async () => {
