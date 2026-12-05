@@ -188,6 +188,14 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
         || (currentUser?.role === UserRole.DOCTOR_ASSISTANT
           && isBranchMatch(currentUser.assignedBranchId, treatment.branchId, branches))
       : canFinalizeTreatment(treatment);
+  const canAssignVisitPic = (visitTreatments: TreatmentJob[]) => {
+    if (currentUser?.role === UserRole.DOCTOR) return true;
+    const externalTreatment = visitTreatments.find((treatment) => treatment.externalDoctorId);
+    if (!externalTreatment) return false;
+    return currentUser?.role === UserRole.SUPER_ADMIN
+      || (currentUser?.role === UserRole.DOCTOR_ASSISTANT
+        && isBranchMatch(currentUser.assignedBranchId, externalTreatment.branchId, branches));
+  };
   const canRequestLabOrder = (treatment: TreatmentJob) => {
     const service = services.find((item) => item.id === treatment.serviceId);
     return currentUser?.role === UserRole.DOCTOR
@@ -261,6 +269,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   };
 
   const handleEditVisitAssistant = (visitId: string, visitTreatments: TreatmentJob[]) => {
+    if (!canAssignVisitPic(visitTreatments)) return;
     const { candidates } = getAssistantCandidatesForVisit(visitId, visitTreatments);
     setAssistantEdit({
       visitId,
@@ -270,7 +279,9 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   };
 
   const handleSaveVisitAssistant = async () => {
-    if (!assistantEdit || currentUser?.role !== UserRole.DOCTOR || startingTreatmentId || processingVisitId) return;
+    if (!assistantEdit || !currentUser || startingTreatmentId || processingVisitId) return;
+    const visitTreatments = treatments.filter((item) => item.visitId === assistantEdit.visitId);
+    if (!canAssignVisitPic(visitTreatments)) return;
     if (
       !assistantEdit.selectedAssistantId
       || !assistantEdit.candidates.some((candidate) => candidate.staffId === assistantEdit.selectedAssistantId)
@@ -673,7 +684,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       || (treatment.status !== TreatmentJobStatus.BELUM_DIMULAI
         && treatment.status !== TreatmentJobStatus.DIBATALKAN)
     );
-    if (processingVisitId) return;
+    const assigningUser = currentUser;
+    if (!assigningUser || processingVisitId) return;
     const pending = visitTreatments.filter((treatment) =>
       treatment.status === TreatmentJobStatus.BELUM_DIMULAI
     );
@@ -681,8 +693,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
     let assistantStaffId = visitAssistantAssignments[visitId]?.assistantStaffId
       || visitTreatments.find((treatment) => treatment.picAssistantId)?.picAssistantId
       || null;
-    const doctorCanSetVisitPic = currentUser?.role === UserRole.DOCTOR && !startedTreatment;
-    if (doctorCanSetVisitPic) {
+    const canSetPicBeforeStart = !startedTreatment && canAssignVisitPic(visitTreatments);
+    if (canSetPicBeforeStart) {
       assistantStaffId = getDefaultAssistantId(visitId, visitTreatments);
       if (!assistantStaffId) {
         const { candidates } = getAssistantCandidatesForVisit(visitId, visitTreatments);
@@ -698,30 +710,30 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       }
     }
     if (!assistantStaffId) {
-      setError("PIC wajib ditetapkan oleh Dokter sebelum tindakan dapat dimulai.");
+      setError("PIC wajib ditetapkan sebelum tindakan dapat dimulai.");
       return;
     }
-    if (!doctorCanSetVisitPic && pending.some((treatment) => !treatment.picAssistantId)) {
-      setError("PIC belum tersimpan pada semua tindakan. Minta Dokter memperbarui PIC sebelum memulai.");
+    if (!canSetPicBeforeStart && pending.some((treatment) => !treatment.picAssistantId)) {
+      setError("PIC belum tersimpan pada semua tindakan. Minta Dokter atau petugas berwenang pada tindakan eksternal memperbarui PIC sebelum memulai.");
       return;
     }
     setProcessingVisitId(visitId);
     setError(null);
     let startedCount = 0;
     try {
-      if (doctorCanSetVisitPic) {
+      if (canSetPicBeforeStart) {
         await treatmentRepo.assignAssistantToVisit(
           visitId,
           assistantStaffId,
-          currentUser.role,
-          currentUser.assignedBranchId,
-          currentUser.doctorId
+          assigningUser.role,
+          assigningUser.assignedBranchId,
+          assigningUser.doctorId
         );
         setVisitAssistantAssignments((current) => ({
           ...current,
           [visitId]: {
             assistantStaffId,
-            confirmedBy: currentUser.id
+            confirmedBy: assigningUser.id
           }
         }));
         setTreatments((current) => current.map((treatment) =>
@@ -2053,7 +2065,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                     <span className={assistantName ? "font-semibold text-teal-800" : "text-slate-500"}>
                                       {assistantName || "Tidak ada default dari jadwal"}
                                     </span>
-                                    {currentUser?.role === UserRole.DOCTOR && !visitHasStarted && (
+                                    {canAssignVisitPic(visitTreatments) && !visitHasStarted && (
                                       <button
                                         type="button"
                                         onClick={() => handleEditVisitAssistant(visitId, visitTreatments)}
@@ -2065,7 +2077,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                   </>
                                 )}
                               </div>
-                              {currentUser?.role === UserRole.DOCTOR && !visitHasStarted && (
+                              {canAssignVisitPic(visitTreatments) && !visitHasStarted && (
                                 <p className="mt-1 text-[10px] text-slate-400">
                                   PIC wajib dipilih sebelum tindakan dimulai.
                                 </p>

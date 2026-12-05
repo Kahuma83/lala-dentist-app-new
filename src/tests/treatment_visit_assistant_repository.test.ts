@@ -14,6 +14,118 @@ import { MockDatabase } from "../data/mockData";
 import { MockTreatmentRepository } from "../repositories/mockRepositories";
 
 describe("visit assistant repository assignment", () => {
+  it("allows Super Admin and branch assistants to assign PIC only on external-doctor visits", async () => {
+    const database = MockDatabase.getInstance();
+    const original = {
+      visits: database.visits,
+      treatmentJobs: database.treatmentJobs,
+      staff: database.staff,
+      assignments: database.visitAssistantAssignments
+    };
+    const visit: PatientVisit = {
+      id: "visit-external-pic-assignment-test",
+      patientId: "patient-test",
+      branchId: "branch-1",
+      visitDateTime: "2027-02-12T03:00:00.000Z",
+      visitType: VisitType.BOOKING,
+      visitStatus: VisitStatus.WAITING,
+      bookingId: null,
+      externalDoctorId: "external-doctor-test",
+      createdAt: "2027-02-12T03:00:00.000Z",
+      updatedAt: "2027-02-12T03:00:00.000Z"
+    };
+    const treatment: TreatmentJob = {
+      id: "treatment-external-pic-assignment-test",
+      visitId: visit.id,
+      patientId: visit.patientId,
+      branchId: visit.branchId,
+      doctorId: "doctor-test",
+      externalDoctorId: visit.externalDoctorId,
+      serviceId: "service-test",
+      status: TreatmentJobStatus.BELUM_DIMULAI,
+      serviceNameSnapshot: "Treatment",
+      doctorNameSnapshot: "External Doctor",
+      priceSnapshot: 10000,
+      estimatedDurationMinutes: 30,
+      notes: "",
+      createdAt: "2027-02-12T03:00:00.000Z",
+      updatedAt: "2027-02-12T03:00:00.000Z"
+    };
+    const branchAdmin: Staff = {
+      id: "branch-admin-external-pic-test",
+      employeeCode: "BA-EXT-TEST",
+      fullName: "Branch Admin External Test",
+      phone: "",
+      position: StaffPosition.BRANCH_ADMIN,
+      employmentStatus: EmploymentStatus.ACTIVE,
+      joinDate: "2027-01-01",
+      active: true,
+      branchId: visit.branchId,
+      createdAt: "",
+      updatedAt: ""
+    };
+
+    try {
+      database.visits = [visit];
+      database.treatmentJobs = [treatment];
+      database.staff = [branchAdmin];
+      database.visitAssistantAssignments = [];
+      const repository = new MockTreatmentRepository();
+
+      await repository.assignAssistantToVisit(
+        visit.id,
+        branchAdmin.id,
+        UserRole.DOCTOR_ASSISTANT,
+        visit.branchId,
+        "assistant-user"
+      );
+      expect(database.treatmentJobs[0].picAssistantId).toBe(branchAdmin.id);
+      expect(database.visitAssistantAssignments[0].confirmedBy).toBe("assistant-user");
+
+      database.visitAssistantAssignments = [];
+      database.treatmentJobs = [{ ...treatment, picAssistantId: undefined }];
+      await repository.assignAssistantToVisit(
+        visit.id,
+        branchAdmin.id,
+        UserRole.SUPER_ADMIN,
+        undefined,
+        "super-admin-user"
+      );
+      expect(database.visitAssistantAssignments[0].confirmedBy).toBe("super-admin-user");
+
+      await expect(repository.assignAssistantToVisit(
+        visit.id,
+        branchAdmin.id,
+        UserRole.DOCTOR_ASSISTANT,
+        "branch-other",
+        "assistant-user"
+      )).rejects.toThrow("Asisten tidak memiliki izin");
+
+      database.visits = [{ ...visit, externalDoctorId: null }];
+      database.treatmentJobs = [{ ...treatment, externalDoctorId: undefined }];
+      database.visitAssistantAssignments = [];
+      await expect(repository.assignAssistantToVisit(
+        visit.id,
+        branchAdmin.id,
+        UserRole.SUPER_ADMIN,
+        undefined,
+        "super-admin-user"
+      )).rejects.toThrow("Hanya Dokter atau petugas berwenang");
+      await expect(repository.assignAssistantToVisit(
+        visit.id,
+        branchAdmin.id,
+        UserRole.DOCTOR_ASSISTANT,
+        visit.branchId,
+        "assistant-user"
+      )).rejects.toThrow("Hanya Dokter atau petugas berwenang");
+    } finally {
+      database.visits = original.visits;
+      database.treatmentJobs = original.treatmentJobs;
+      database.staff = original.staff;
+      database.visitAssistantAssignments = original.assignments;
+    }
+  });
+
   it("allows an active branch admin from the visit branch to persist as PIC", async () => {
     const database = MockDatabase.getInstance();
     const original = {
