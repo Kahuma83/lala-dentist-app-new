@@ -4554,8 +4554,13 @@ export class MockTreatmentRepository implements TreatmentRepository {
       throw new Error("Treatment tidak dapat diselesaikan tanpa startedAt");
     }
     if (completionData) {
-      if (currentUserRole !== UserRole.DOCTOR) {
-        throw new Error("Hanya dokter penanggung jawab yang dapat mencatat harga final tindakan.");
+      const canRecordFinalPrice = job.externalDoctorId
+        ? currentUserRole === UserRole.SUPER_ADMIN
+          || (currentUserRole === UserRole.DOCTOR_ASSISTANT && userBranchId === job.branchId)
+          || currentUserRole === UserRole.DOCTOR
+        : currentUserRole === UserRole.DOCTOR;
+      if (!canRecordFinalPrice) {
+        throw new Error("Harga final hanya dapat dicatat Dokter untuk tindakan internal atau petugas berwenang untuk tindakan dokter eksternal.");
       }
       if (!completionData.patientApprovalConfirmed) {
         throw new Error("Konfirmasi bahwa pasien menyetujui harga final sebelum tindakan wajib dicatat.");
@@ -4615,7 +4620,7 @@ export class MockTreatmentRepository implements TreatmentRepository {
         actorRole: actorData?.actorRole || currentUserRole || UserRole.DOCTOR,
         actorNameSnapshot: actorData?.actorNameSnapshot || job.doctorNameSnapshot || "Petugas Klinik",
         activityType: TreatmentActivityType.OTHER,
-        notes: `Harga final Rp ${completionData.finalPriceSnapshot.toLocaleString("id-ID")} dicatat setelah tindakan. Dokter mengonfirmasi pasien telah menyetujuinya sebelum tindakan${previousPrice == null ? "" : ` (estimasi sebelumnya Rp ${previousPrice.toLocaleString("id-ID")})`}.`
+        notes: `Harga final Rp ${completionData.finalPriceSnapshot.toLocaleString("id-ID")} dicatat setelah tindakan. Nominal telah dijelaskan dan disetujui pasien sebelum tindakan${job.externalDoctorId ? " sesuai arahan dokter eksternal" : " oleh dokter penanggung jawab"}${previousPrice == null ? "" : ` (estimasi sebelumnya Rp ${previousPrice.toLocaleString("id-ID")})`}.`
       }, currentUserRole, userBranchId, currentUserId);
     }
 
