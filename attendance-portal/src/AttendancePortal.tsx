@@ -164,6 +164,7 @@ type PortalPayrollItem = {
 type PortalMedicalService = {
   sourceId: string;
   serviceName: string;
+  patientName: string | null;
   branchName: string;
   accruedAt: string;
   amount: number;
@@ -180,6 +181,7 @@ type PortalIncentive = {
   branchName: string;
   accruedAt: string;
   amount: number;
+  patientName: string | null;
   treatmentName: string | null;
 };
 type InstallPromptEvent = Event & {
@@ -301,6 +303,7 @@ function parseMedicalServicePage(value: unknown): PortalMedicalServicePage {
     return {
       sourceId: row.sourceId,
       serviceName: row.serviceName,
+      patientName: null,
       branchName: row.branchName,
       accruedAt: row.accruedAt,
       amount: row.amount
@@ -313,6 +316,39 @@ function parseMedicalServicePage(value: unknown): PortalMedicalServicePage {
     rows,
     hasMore: value.hasMore
   };
+}
+
+async function loadPatientNamesForTreatments(treatmentIds: string[]): Promise<Map<string, string>> {
+  const validTreatmentIds = Array.from(new Set(treatmentIds.filter((id) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+  )));
+  if (validTreatmentIds.length === 0) return new Map();
+
+  const { data: treatments, error: treatmentsError } = await supabase
+    .from("treatment_jobs")
+    .select("id,patient_id")
+    .in("id", validTreatmentIds);
+  if (treatmentsError) throw new Error(`Gagal memuat pasien dari tindakan jasa medis: ${treatmentsError.message}`);
+
+  const patientIds = Array.from(new Set(
+    (treatments || [])
+      .map((treatment) => treatment.patient_id)
+      .filter((patientId): patientId is string => Boolean(patientId))
+  ));
+  if (patientIds.length === 0) return new Map();
+
+  const { data: patients, error: patientsError } = await supabase
+    .from("patient_profiles")
+    .select("id,name")
+    .in("id", patientIds);
+  if (patientsError) throw new Error(`Gagal memuat nama pasien jasa medis: ${patientsError.message}`);
+
+  const namesByPatientId = new Map((patients || [])
+    .flatMap((patient) => patient.name?.trim() ? [[patient.id, patient.name.trim()] as const] : []));
+  return new Map((treatments || []).flatMap((treatment) => {
+    const patientName = treatment.patient_id ? namesByPatientId.get(treatment.patient_id) : undefined;
+    return patientName ? [[treatment.id, patientName] as const] : [];
+  }));
 }
 
 function getMedicalServiceDateRange(month: string): { startDate: string; endDate: string } {
@@ -1244,7 +1280,11 @@ export function AttendancePortal() {
         });
         if (error) throw new Error(`Gagal memuat jasa medis: ${error.message}`);
         const page = parseMedicalServicePage(data);
-        setMedicalServiceRows(page.rows);
+        const patientNames = await loadPatientNamesForTreatments(page.rows.map((row) => row.sourceId));
+        setMedicalServiceRows(page.rows.map((row) => ({
+          ...row,
+          patientName: patientNames.get(row.sourceId) || null
+        })));
         setMedicalServiceTotalAmount(page.totalAmount);
         setMedicalServiceActionCount(page.actionCount);
         setMedicalServiceHasMore(page.hasMore);
@@ -1278,32 +1318,93 @@ export function AttendancePortal() {
           if (page.length < pageSize) break;
         }
 
-        const treatmentIds = Array.from(new Set(accrualRows.flatMap((row) => {
-          const match = row.source_id.match(/(?:^|:treatment:)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
-          return match ? [match[1]] : [];
-        })));
-        const treatmentNames = new Map<string, string>();
-        for (let offset = 0; offset < treatmentIds.length; offset += pageSize) {
+        const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const treatmentIds = new Set<string>();
+        const legacyReferralVisitIds = new Set<string>();
+        for (const row of accrualRows) {
+          const referralSource = row.source_id.match(/^referral:visit:([^:]+)(?::treatment:([^:]+))?$/);
+          if (referralSource?.[2] && uuidPattern.test(referralSource[2])) {
+            treatmentIds.add(referralSource[2]);
+          } else if (referralSource?.[1] && uuidPattern.test(referralSource[1])) {
+            legacyReferralVisitIds.add(referralSource[1]);
+          } else if (uuidPattern.test(row.source_id)) {
+            treatmentIds.add(row.source_id);
+          }
+        }
+        type IncentiveTreatment = {
+          id: string;
+          visit_id: string;
+          service_name_snapshot: string | null;
+          patient_id: string | null;
+        };
+        const treatmentsById = new Map<string, IncentiveTreatment>();
+        const treatmentsByVisitId = new Map<string, IncentiveTreatment[]>();
+        const treatmentIdList = Array.from(treatmentIds);
+        for (let offset = 0; offset < treatmentIdList.length; offset += pageSize) {
           const { data, error } = await supabase
             .from("treatment_jobs")
-            .select("id,service_name_snapshot")
-            .in("id", treatmentIds.slice(offset, offset + pageSize));
+            .select("id,visit_id,service_name_snapshot,patient_id")
+            .in("id", treatmentIdList.slice(offset, offset + pageSize));
           if (error) throw new Error(`Gagal memuat nama tindakan insentif: ${error.message}`);
           for (const treatment of data || []) {
-            treatmentNames.set(treatment.id, treatment.service_name_snapshot);
+            treatmentsById.set(treatment.id, treatment);
+          }
+        }
+        const legacyVisitIdList = Array.from(legacyReferralVisitIds);
+        for (let offset = 0; offset < legacyVisitIdList.length; offset += pageSize) {
+          const { data, error } = await supabase
+            .from("treatment_jobs")
+            .select("id,visit_id,service_name_snapshot,patient_id")
+            .in("visit_id", legacyVisitIdList.slice(offset, offset + pageSize));
+          if (error) throw new Error(`Gagal memuat detail kunjungan referral: ${error.message}`);
+          for (const treatment of data || []) {
+            treatmentsById.set(treatment.id, treatment);
+            treatmentsByVisitId.set(treatment.visit_id, [
+              ...(treatmentsByVisitId.get(treatment.visit_id) || []),
+              treatment
+            ]);
+          }
+        }
+
+        const patientIds = Array.from(new Set(
+          Array.from(treatmentsById.values())
+            .map((treatment) => treatment.patient_id)
+            .filter((patientId): patientId is string => Boolean(patientId))
+        ));
+        const patientNames = new Map<string, string>();
+        for (let offset = 0; offset < patientIds.length; offset += pageSize) {
+          const { data, error } = await supabase
+            .from("patient_profiles")
+            .select("id,name")
+            .in("id", patientIds.slice(offset, offset + pageSize));
+          if (error) throw new Error(`Gagal memuat nama pasien insentif: ${error.message}`);
+          for (const patient of data || []) {
+            const patientName = patient.name?.trim();
+            if (patientName) patientNames.set(patient.id, patientName);
           }
         }
 
         const branchNames = new Map(branches.map((branch) => [branch.id, branch.name]));
         const rows = accrualRows.map((row): PortalIncentive => {
-          const treatmentId = row.source_id.match(/(?:^|:treatment:)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i)?.[1];
+          const referralSource = row.source_id.match(/^referral:visit:([^:]+)(?::treatment:([^:]+))?$/);
+          const sourceTreatments = referralSource
+            ? referralSource[2]
+              ? [treatmentsById.get(referralSource[2])].filter((treatment): treatment is IncentiveTreatment => Boolean(treatment))
+              : treatmentsByVisitId.get(referralSource[1]) || []
+            : [treatmentsById.get(row.source_id)].filter((treatment): treatment is IncentiveTreatment => Boolean(treatment));
+          const patientId = sourceTreatments[0]?.patient_id;
+          const treatmentName = sourceTreatments
+            .map((treatment) => treatment.service_name_snapshot?.trim())
+            .filter((name): name is string => Boolean(name))
+            .join(", ") || null;
           return {
             id: row.id,
             type: row.rule_id_snapshot === "ASSISTANT_TREATMENT_BASE_V1" ? "ASSISTANT_TREATMENT" : "REFERRAL",
             branchName: row.branch_id ? branchNames.get(row.branch_id) || "Cabang" : "Cabang",
             accruedAt: row.accrued_at,
             amount: Number(row.amount) || 0,
-            treatmentName: treatmentId ? treatmentNames.get(treatmentId) || null : null
+            patientName: patientId ? patientNames.get(patientId) || null : null,
+            treatmentName
           };
         });
         setIncentiveRows(rows);
@@ -1402,7 +1503,11 @@ export function AttendancePortal() {
       });
       if (error) throw new Error(`Gagal memuat tindakan jasa medis berikutnya: ${error.message}`);
       const page = parseMedicalServicePage(data);
-      setMedicalServiceRows((current) => [...current, ...page.rows]);
+      const patientNames = await loadPatientNamesForTreatments(page.rows.map((row) => row.sourceId));
+      setMedicalServiceRows((current) => [...current, ...page.rows.map((row) => ({
+        ...row,
+        patientName: patientNames.get(row.sourceId) || null
+      }))]);
       setMedicalServiceTotalAmount(page.totalAmount);
       setMedicalServiceActionCount(page.actionCount);
       setMedicalServiceHasMore(page.hasMore);
@@ -2181,13 +2286,13 @@ export function AttendancePortal() {
                 {medicalServiceRows.map((row) => (
                   <article className="portal-list-row" key={row.sourceId}>
                     <div>
-                      <strong>{row.serviceName}</strong>
+                      <strong>{row.patientName ? `Pasien: ${row.patientName}` : row.serviceName}</strong>
                       <span>{new Intl.DateTimeFormat("id-ID", {
                         timeZone: "Asia/Jakarta",
                         day: "numeric",
                         month: "long",
                         year: "numeric"
-                      }).format(new Date(row.accruedAt))} · {row.branchName}</span>
+                      }).format(new Date(row.accruedAt))} · {row.serviceName} · {row.branchName}</span>
                     </div>
                     <div className="portal-list-end"><strong className="portal-list-value">{formatRupiah(row.amount)}</strong></div>
                   </article>
@@ -2487,8 +2592,12 @@ export function AttendancePortal() {
                       {group.rows.map((row) => (
                         <article className="portal-list-row" key={row.id}>
                           <div>
-                            <strong>{row.treatmentName || (row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif referral pasien")}</strong>
-                            <span>{row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif referral pasien"} · {row.branchName}</span>
+                            <strong>{row.patientName ? `Pasien: ${row.patientName}` : row.treatmentName || (row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif referral pasien")}</strong>
+                            <span>
+                              {row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif referral pasien"}
+                              {row.treatmentName && row.patientName ? ` · ${row.treatmentName}` : ""}
+                              {" · "}{row.branchName}
+                            </span>
                           </div>
                           <div className="portal-list-end"><strong className="portal-list-value">{formatRupiah(row.amount)}</strong></div>
                         </article>
