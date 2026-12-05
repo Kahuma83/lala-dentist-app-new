@@ -4855,8 +4855,12 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
     _currentUserId?: string | null
   ): Promise<void> {
     ensureSupabaseConnected();
-    if (currentUserRole !== UserRole.DOCTOR) {
-      throw new Error("Hanya dokter yang dapat menetapkan PIC untuk kunjungan.");
+    if (
+      currentUserRole !== UserRole.DOCTOR
+      && currentUserRole !== UserRole.DOCTOR_ASSISTANT
+      && currentUserRole !== UserRole.SUPER_ADMIN
+    ) {
+      throw new Error("Role tidak memiliki izin menetapkan PIC kunjungan.");
     }
     if (!isValidUUID(visitId) || !isValidUUID(assistantStaffId)) {
       throw new Error("Data kunjungan atau PIC tidak valid.");

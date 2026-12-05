@@ -20,6 +20,8 @@ Agar Super Admin dapat memuat assignment PIC yang sudah tersimpan, terapkan juga
 
 Sebelum deploy input harga final tindakan dokter eksternal, cadangkan database dan terapkan `supabase/manual-migrations/20270317000000_external_treatment_final_price.sql` melalui SQL Editor. Migration ini mempertahankan akses Dokter yang ditugaskan serta mengizinkan Super Admin dan Asisten Cabang yang berwenang mencatat harga final tindakan eksternal; persetujuan pasien wajib dicatat dan akses Asisten dibatasi ke cabangnya.
 
+Sebelum deploy penetapan PIC untuk tindakan dokter eksternal, cadangkan database dan terapkan `supabase/manual-migrations/20270318000000_external_treatment_pic_assignment.sql` melalui SQL Editor. Super Admin dan Asisten Cabang hanya dapat menetapkan PIC pada kunjungan dokter eksternal; akses Asisten tetap terbatas ke cabangnya.
+
 Laporan uang keriting Owner mencakup semua cabang. Admin Cabang hanya dapat melihat dan mencatat saldo awal, setoran, serta pengeluaran untuk cabang yang menjadi kewenangannya; akses ini tetap divalidasi oleh fungsi database.
 
 Sebelum merge migration ke `main`, tambahkan secrets berikut di **GitHub → Settings → Secrets and variables → Actions → New repository secret**:

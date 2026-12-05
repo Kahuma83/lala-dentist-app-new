@@ -3948,13 +3948,31 @@ export class MockTreatmentRepository implements TreatmentRepository {
     userBranchId?: string | null,
     currentUserId?: string | null
   ): Promise<void> {
-    if (currentUserRole !== UserRole.DOCTOR) {
-      throw new Error("Hanya dokter yang dapat menetapkan Asisten untuk kunjungan.");
-    }
-    if (!assistantStaffId) throw new Error("PIC kunjungan wajib diisi.");
     const visit = db.visits.find((item) => item.id === visitId);
     if (!visit) throw new Error("Kunjungan tidak ditemukan.");
-    if (userBranchId && !isBranchMatch(visit.branchId, userBranchId, db.branches)) {
+    const visitTreatments = db.treatmentJobs.filter((item) => item.visitId === visitId);
+    const hasExternalDoctor = Boolean(visit.externalDoctorId)
+      || visitTreatments.some((treatment) => Boolean(treatment.externalDoctorId));
+    if (
+      currentUserRole !== UserRole.DOCTOR
+      && !(hasExternalDoctor && (
+        currentUserRole === UserRole.SUPER_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT
+      ))
+    ) {
+      throw new Error("Hanya Dokter atau petugas berwenang pada kunjungan dokter eksternal yang dapat menetapkan PIC.");
+    }
+    if (
+      currentUserRole === UserRole.DOCTOR_ASSISTANT
+      && (!userBranchId || !isBranchMatch(visit.branchId, userBranchId, db.branches))
+    ) {
+      throw new Error("Asisten tidak memiliki izin menetapkan PIC di cabang kunjungan ini.");
+    }
+    if (!assistantStaffId) throw new Error("PIC kunjungan wajib diisi.");
+    if (
+      currentUserRole === UserRole.DOCTOR
+      && userBranchId
+      && !isBranchMatch(visit.branchId, userBranchId, db.branches)
+    ) {
       throw new Error("Dokter tidak memiliki akses ke cabang kunjungan ini.");
     }
     const assistant = db.staff.find((item) =>
@@ -3974,7 +3992,6 @@ export class MockTreatmentRepository implements TreatmentRepository {
     );
     if (!assistant) throw new Error("PIC yang dipilih tidak aktif, bukan Asisten atau Admin Cabang, atau tidak ditugaskan di cabang kunjungan.");
 
-    const visitTreatments = db.treatmentJobs.filter((item) => item.visitId === visitId);
     const startedTreatments = visitTreatments.filter((item) =>
       Boolean(item.startedAt)
       || (item.status !== TreatmentJobStatus.BELUM_DIMULAI && item.status !== TreatmentJobStatus.DIBATALKAN)
