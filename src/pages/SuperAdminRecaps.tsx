@@ -273,6 +273,7 @@ export const SuperAdminRecaps: React.FC = () => {
   const [referralReturningPatients, setReferralReturningPatients] = useState(true);
   const [taxStatusFilter, setTaxStatusFilter] = useState<"ALL" | PayrollStatus>(PayrollStatus.PAID);
   const [selectedDoctorId, setSelectedDoctorId] = useState("ALL");
+  const [selectedRecipientId, setSelectedRecipientId] = useState("ALL");
   const [historyQuery, setHistoryQuery] = useState("");
   const [submittedHistoryQuery, setSubmittedHistoryQuery] = useState("");
 
@@ -744,6 +745,28 @@ export const SuperAdminRecaps: React.FC = () => {
       };
     }));
   }, [activeTab, accrualRows, doctors, reportRows]);
+  const incentiveRows = activeTab === "JAPEL" ? reportRows : accrualRows;
+  const selectedRecipient = recipientTotals.find((row) => row.recipientId === selectedRecipientId);
+  const filteredIncentiveRows = useMemo(() => {
+    if (selectedRecipientId === "ALL") return incentiveRows;
+    return incentiveRows.filter((row) => {
+      if (activeTab !== "JAPEL") return row.staffId === selectedRecipientId;
+      const doctor = doctors.find((candidate) =>
+        candidate.id === row.staffId || candidate.staffId === row.staffId
+      );
+      return (doctor?.staffId || doctor?.id || row.staffId) === selectedRecipientId;
+    });
+  }, [activeTab, doctors, incentiveRows, selectedRecipientId]);
+
+  useEffect(() => {
+    setSelectedRecipientId("ALL");
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (selectedRecipientId !== "ALL" && !selectedRecipient) {
+      setSelectedRecipientId("ALL");
+    }
+  }, [selectedRecipient, selectedRecipientId]);
 
   const performHistorySearch = () => {
     setSubmittedHistoryQuery(historyQuery.trim());
@@ -839,7 +862,10 @@ export const SuperAdminRecaps: React.FC = () => {
 
       {!loading && !error && activeTab === "JAPEL" && (
         <section className="space-y-4">
-          <RecapSummary label="Total Japel dokter" value={formatCurrency(reportRows.reduce((sum, row) => sum + row.amount, 0))} />
+          <RecapSummary
+            label={selectedRecipientId === "ALL" ? "Total Japel dokter" : `Total Japel ${selectedRecipient?.recipientName || ""}`}
+            value={formatCurrency(filteredIncentiveRows.reduce((sum, row) => sum + row.amount, 0))}
+          />
           <div>
             <h2 className="mb-2 text-sm font-bold text-slate-800">Total Japel per penerima</h2>
             <RecapTable
@@ -853,9 +879,18 @@ export const SuperAdminRecaps: React.FC = () => {
               empty="Belum ada Japel dokter untuk diringkas pada periode ini."
             />
           </div>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <h2 className="text-sm font-bold text-slate-800">Rincian Japel</h2>
+            <RecipientFilter
+              label="Dokter"
+              recipients={recipientTotals}
+              value={selectedRecipientId}
+              onChange={setSelectedRecipientId}
+            />
+          </div>
           <RecapTable
             headers={["Tanggal", "Dokter", "Cabang", "Pasien", "Tindakan", "Japel"]}
-            rows={reportRows.map((row) => [row.date, row.staffName, row.branchName, row.patientName, row.treatmentName, formatCurrency(row.amount)])}
+            rows={filteredIncentiveRows.map((row) => [row.date, row.staffName, row.branchName, row.patientName, row.treatmentName, formatCurrency(row.amount)])}
             empty="Belum ada Japel dokter pada periode ini. Japel gigi palsu hanya masuk setelah invoice pasien lunas."
           />
         </section>
@@ -863,7 +898,10 @@ export const SuperAdminRecaps: React.FC = () => {
 
       {!loading && !error && activeTab === "STAFF_INCENTIVES" && (
         <section className="space-y-4">
-          <RecapSummary label="Total insentif asisten/admin" value={formatCurrency(accrualRows.reduce((sum, row) => sum + row.amount, 0))} />
+          <RecapSummary
+            label={selectedRecipientId === "ALL" ? "Total insentif asisten/admin" : `Total insentif ${selectedRecipient?.recipientName || ""}`}
+            value={formatCurrency(filteredIncentiveRows.reduce((sum, row) => sum + row.amount, 0))}
+          />
           <div>
             <h2 className="mb-2 text-sm font-bold text-slate-800">Total insentif per penerima</h2>
             <RecapTable
@@ -878,9 +916,18 @@ export const SuperAdminRecaps: React.FC = () => {
               empty="Belum ada insentif asisten/admin untuk diringkas pada periode ini."
             />
           </div>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <h2 className="text-sm font-bold text-slate-800">Rincian insentif staf</h2>
+            <RecipientFilter
+              label="Penerima"
+              recipients={recipientTotals}
+              value={selectedRecipientId}
+              onChange={setSelectedRecipientId}
+            />
+          </div>
           <RecapTable
             headers={["Tanggal", "Nama", "Posisi", "Cabang", "Pasien", "Tindakan", "Jenis", "Jumlah"]}
-            rows={accrualRows.map((row) => [row.date, row.staffName, row.position, row.branchName, row.patientName, row.treatmentName, row.type, formatCurrency(row.amount)])}
+            rows={filteredIncentiveRows.map((row) => [row.date, row.staffName, row.position, row.branchName, row.patientName, row.treatmentName, row.type, formatCurrency(row.amount)])}
             empty="Belum ada akrual insentif asisten/admin pada periode ini."
           />
         </section>
@@ -1016,6 +1063,27 @@ export const SuperAdminRecaps: React.FC = () => {
     </div>
   );
 };
+
+const RecipientFilter: React.FC<{
+  label: string;
+  recipients: Array<{ recipientId: string; recipientName: string }>;
+  value: string;
+  onChange: (value: string) => void;
+}> = ({ label, recipients, value, onChange }) => (
+  <label className="text-xs font-semibold text-slate-600">
+    Filter {label}
+    <select
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      className="mt-1 block min-w-56 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800"
+    >
+      <option value="ALL">Semua Penerima</option>
+      {recipients.map((recipient) => (
+        <option key={recipient.recipientId} value={recipient.recipientId}>{recipient.recipientName}</option>
+      ))}
+    </select>
+  </label>
+);
 
 const RecapSummary: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
