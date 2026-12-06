@@ -2649,9 +2649,18 @@ export const BookingManagement: React.FC = () => {
                           onClick={() => setSelectedPatient(p)}
                           className="p-2 text-xs hover:bg-emerald-50 cursor-pointer transition-colors flex items-center justify-between"
                         >
-                          <div>
+                          <div className="min-w-0">
                             <span className="font-bold text-slate-800">{p.fullName}</span>
                             {canViewPatientPhoneNumber && p.phone && <span className="text-slate-500 ml-2">({p.phone})</span>}
+                            <div className="text-[10px] text-slate-500">
+                              Tgl lahir: {p.dateOfBirth ? formatIndonesianDate(p.dateOfBirth) : "Belum diisi"}
+                            </div>
+                            <div
+                              className="max-w-[28rem] truncate text-[10px] text-slate-500"
+                              title={p.address || "Alamat belum diisi"}
+                            >
+                              Alamat: {p.address || "Belum diisi"}
+                            </div>
                             {p.internalPatientCode && (
                               <div className="text-[10px] text-indigo-700 font-mono">Kode global: {p.internalPatientCode}</div>
                             )}
