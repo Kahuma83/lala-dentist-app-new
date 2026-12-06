@@ -31,6 +31,23 @@ export interface ReferralAccrualSource {
   treatmentId: string | null;
 }
 
+export interface RecipientCompensationItem {
+  recipientId: string;
+  recipientName: string;
+  position: string;
+  branchName: string;
+  amount: number;
+}
+
+export interface RecipientCompensationTotal {
+  recipientId: string;
+  recipientName: string;
+  position: string;
+  branchNames: string[];
+  itemCount: number;
+  totalAmount: number;
+}
+
 export const RECAP_ROWS_PER_PAGE = 50;
 
 export function getRecapPageRows<T>(rows: T[], page: number): T[] {
@@ -46,6 +63,42 @@ export function parseReferralAccrualSourceId(sourceId: string): ReferralAccrualS
     visitId: match[1],
     treatmentId: match[2] || null
   };
+}
+
+export function aggregateRecipientCompensation(
+  items: RecipientCompensationItem[]
+): RecipientCompensationTotal[] {
+  const totals = new Map<string, {
+    recipientId: string;
+    recipientName: string;
+    position: string;
+    branchNames: Set<string>;
+    itemCount: number;
+    totalAmount: number;
+  }>();
+  for (const item of items) {
+    const total = totals.get(item.recipientId) || {
+      recipientId: item.recipientId,
+      recipientName: item.recipientName,
+      position: item.position,
+      branchNames: new Set<string>(),
+      itemCount: 0,
+      totalAmount: 0
+    };
+    total.branchNames.add(item.branchName);
+    total.itemCount += 1;
+    total.totalAmount += item.amount;
+    totals.set(item.recipientId, total);
+  }
+  return [...totals.values()]
+    .map((total) => ({
+      ...total,
+      branchNames: [...total.branchNames].sort((left, right) => left.localeCompare(right, "id"))
+    }))
+    .sort((left, right) =>
+      right.totalAmount - left.totalAmount ||
+      left.recipientName.localeCompare(right.recipientName, "id")
+    );
 }
 
 export function getRecapMonthRange(

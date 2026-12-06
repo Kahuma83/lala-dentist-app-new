@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  aggregateRecipientCompensation,
   getRecapMonthRange,
   getRecapPageRows,
   rankReferralPatients,
@@ -40,6 +41,31 @@ describe("Super Admin recap helpers", () => {
       treatmentId
     });
     expect(parseReferralAccrualSourceId("referral:visit:invalid")).toBeNull();
+  });
+
+  it("aggregates incentive totals and detail counts per recipient", () => {
+    expect(aggregateRecipientCompensation([
+      { recipientId: "doctor-1", recipientName: "Dr. Rani", position: "Dokter", branchName: "Cabang A", amount: 14000 },
+      { recipientId: "staff-1", recipientName: "Marsa", position: "Asisten", branchName: "Cabang A", amount: 3000 },
+      { recipientId: "doctor-1", recipientName: "Dr. Rani", position: "Dokter", branchName: "Cabang B", amount: 28000 }
+    ])).toEqual([
+      {
+        recipientId: "doctor-1",
+        recipientName: "Dr. Rani",
+        position: "Dokter",
+        branchNames: ["Cabang A", "Cabang B"],
+        itemCount: 2,
+        totalAmount: 42000
+      },
+      {
+        recipientId: "staff-1",
+        recipientName: "Marsa",
+        position: "Asisten",
+        branchNames: ["Cabang A"],
+        itemCount: 1,
+        totalAmount: 3000
+      }
+    ]);
   });
 
   it("ranks unique referred patients and filters new versus returning patients", () => {
