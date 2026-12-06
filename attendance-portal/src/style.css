@@ -200,6 +200,20 @@ h2 { margin-bottom: 5px; font-size: 18px; }
 .portal-shortcut span { display: grid; gap: 5px; }
 .portal-shortcut strong { font-size: 12px; }
 .portal-shortcut small { color: var(--portal-muted); font-size: 10px; line-height: 1.45; }
+.referral-link-card { display: grid; gap: 14px; margin-top: 18px; padding: 18px; border: 1px solid #bfd2f1; border-radius: 18px; background: linear-gradient(145deg, #fff, #f3f7ff); }
+.referral-link-heading { display: flex; align-items: flex-start; gap: 12px; }
+.referral-link-icon { width: 40px; height: 40px; display: grid; flex: 0 0 auto; place-items: center; border-radius: 13px; background: #e2edff; color: #174b9f; }
+.referral-link-icon svg { width: 18px; height: 18px; }
+.referral-link-heading .eyebrow { margin: 0 0 5px; }
+.referral-link-heading h3 { margin: 0; color: var(--portal-ink); font-size: 14px; }
+.referral-link-description { margin: 6px 0 0; color: var(--portal-muted); font-size: 11px; line-height: 1.5; }
+.referral-link-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 9px; }
+.referral-link-input { width: 100%; min-width: 0; min-height: 48px; padding: 0 12px; border: 1px solid #c6d4e9; border-radius: 12px; outline: 0; background: #fff; color: #344569; font-size: 11px; }
+.referral-link-input:focus { border-color: #3d73c8; box-shadow: 0 0 0 3px #3d73c825; }
+.referral-copy-button { white-space: nowrap; }
+.referral-link-feedback { margin: 0; font-size: 11px; line-height: 1.5; }
+.referral-link-feedback.error { color: #9b352f; }
+.referral-link-feedback.success { color: #286641; }
 .portal-footnote { margin: 15px 0 0; color: var(--portal-muted); font-size: 11px; }
 .branch-picker-note { color: #6f8278; font-size: 11px; font-weight: 500; line-height: 1.55; }
 .portal-list { margin-top: 14px; }
@@ -326,6 +340,8 @@ h2 { margin-bottom: 5px; font-size: 18px; }
   .medical-service-month input { max-width: 155px; }
   .absence-request-form { grid-template-columns: 1fr; padding: 13px; }
   .absence-request-reason, .absence-request-form > button { grid-column: auto; }
+  .referral-link-actions { grid-template-columns: 1fr; }
+  .referral-copy-button { width: 100%; }
   .summary-grid { grid-template-columns: 1fr; }
   .quick-links { grid-template-columns: 1fr; }
   .portal-list-row { align-items: flex-start; }

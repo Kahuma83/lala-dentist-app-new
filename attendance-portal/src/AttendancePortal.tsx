@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ClipboardList,
   Clock3,
+  Copy,
   Download,
   Home,
   HandCoins,
@@ -38,6 +39,7 @@ import {
   getGeofenceDistanceMeters,
   isWithinAttendanceGeofence
 } from "../../src/utils/attendanceGeofence";
+import { isValidReferralStaffId } from "../../src/utils/patientReferral";
 import { loadOwnStaffProfilePhoto, uploadStaffProfilePhoto } from "../../src/utils/staffProfilePhoto";
 import {
   getDoctorChatUnreadCount,
@@ -560,6 +562,8 @@ export function AttendancePortal() {
   const [correctionReason, setCorrectionReason] = useState("");
   const [correctionError, setCorrectionError] = useState<string | null>(null);
   const [isSubmittingCorrection, setIsSubmittingCorrection] = useState(false);
+  const [referralLinkCopied, setReferralLinkCopied] = useState(false);
+  const [referralCopyError, setReferralCopyError] = useState<string | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const profilePhotoInput = useRef<HTMLInputElement>(null);
   const pendingAction = useRef<AttendanceAction | null>(null);
@@ -611,6 +615,31 @@ export function AttendancePortal() {
     currentBranch.geofence_longitude != null &&
     currentBranch.geofence_radius_meters != null
   );
+  const canShareReferralLink = staffContext !== null
+    && ["BRANCH_ADMIN", "DOCTOR_ASSISTANT"].includes(staffContext.role)
+    && isValidReferralStaffId(staffContext.staffId);
+  const referralLink = canShareReferralLink && staffContext
+    ? `https://laladentist.id/?ref=${encodeURIComponent(staffContext.staffId)}`
+    : "";
+
+  const handleCopyReferralLink = async () => {
+    setReferralLinkCopied(false);
+    setReferralCopyError(null);
+    if (!canShareReferralLink || !referralLink) return;
+    if (!navigator.clipboard?.writeText) {
+      setReferralCopyError("Browser tidak mendukung salin otomatis. Pilih tautan ini lalu salin secara manual.");
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(referralLink);
+      setReferralLinkCopied(true);
+    } catch (copyError: unknown) {
+      setReferralCopyError(copyError instanceof Error
+        ? `Tautan gagal disalin: ${copyError.message}`
+        : "Tautan gagal disalin. Pilih tautan ini lalu salin secara manual.");
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -2085,6 +2114,34 @@ export function AttendancePortal() {
             {(staffContext.role === "BRANCH_ADMIN" || staffContext.role === "DOCTOR_ASSISTANT") && <button type="button" className="portal-shortcut" onClick={() => void handleTabChange("incentives")}><HandCoins /><span><strong>Insentif Saya</strong><small>Lihat insentif referral dan tindakan</small></span></button>}
             <button type="button" className="portal-shortcut" onClick={() => void handleTabChange("payroll")}><WalletCards /><span><strong>Gaji Saya</strong><small>Lihat slip yang sudah disetujui</small></span></button>
           </div>
+          {canShareReferralLink && (
+            <section className="referral-link-card" aria-labelledby="referral-link-heading">
+              <div className="referral-link-heading">
+                <span className="referral-link-icon" aria-hidden="true"><Copy /></span>
+                <div>
+                  <p className="eyebrow">PROMOSI ANDA</p>
+                  <h3 id="referral-link-heading">Bagikan link booking referral</h3>
+                  <p className="referral-link-description">Pasien yang membuka link ini akan membawa referral Anda saat mengajukan booking.</p>
+                </div>
+              </div>
+              <div className="referral-link-actions">
+                <input
+                  type="text"
+                  aria-label="Link booking referral"
+                  className="referral-link-input"
+                  readOnly
+                  value={referralLink}
+                  onFocus={(event) => event.currentTarget.select()}
+                />
+                <button type="button" className="primary-button referral-copy-button" onClick={() => void handleCopyReferralLink()}>
+                  <Copy aria-hidden="true" />
+                  {referralLinkCopied ? "Link tersalin" : "Salin link"}
+                </button>
+              </div>
+              {referralCopyError && <p className="referral-link-feedback error" role="alert">{referralCopyError}</p>}
+              {referralLinkCopied && <p className="referral-link-feedback success" role="status" aria-live="polite">Link referral berhasil disalin.</p>}
+            </section>
+          )}
           <p className="portal-footnote">Menu pegawai menampilkan data dari sistem klinik dan hanya untuk akun Anda.</p>
         </section>
       )}

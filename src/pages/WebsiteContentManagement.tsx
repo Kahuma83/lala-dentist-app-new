@@ -56,11 +56,11 @@ interface ContentPreview {
 
 const defaultSettings: WebsiteSettings = {
   id: "main",
-  hero_title: "Urus kunjungan, lebih mudah dari HP.",
+  hero_title: "Booking gigi, langsung dari browser.",
   hero_description: "",
   hero_image_url: "",
-  hero_button_text: "Unduh aplikasi",
-  hero_button_url: "https://pasien.laladentist.id/patient-install.html"
+  hero_button_text: "Booking online",
+  hero_button_url: "https://pasien.laladentist.id/patient/login?booking=1"
 };
 
 const emptyPromotion = {
@@ -192,7 +192,12 @@ export const WebsiteContentManagement: React.FC = () => {
 
   const saveSettings = () =>
     runSave(
-      () => supabase.from("website_settings").upsert({ ...settings, updated_at: new Date().toISOString() }),
+      () => supabase.from("website_settings").upsert({
+        ...settings,
+        hero_button_text: "Booking online",
+        hero_button_url: "https://pasien.laladentist.id/patient/login?booking=1",
+        updated_at: new Date().toISOString()
+      }),
       "Pengaturan hero berhasil disimpan."
     );
 
@@ -327,14 +332,9 @@ export const WebsiteContentManagement: React.FC = () => {
                   <input className={inputClass} type="url" value={settings.hero_image_url || ""} onChange={(event) => setSettings({ ...settings, hero_image_url: event.target.value })} placeholder="https://..." />
                 </label>
                 {uploadControl("hero", (url) => setSettings({ ...settings, hero_image_url: url }))}
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className={labelClass}>Teks tombol
-                    <input className={inputClass} value={settings.hero_button_text} onChange={(event) => setSettings({ ...settings, hero_button_text: event.target.value })} maxLength={40} required />
-                  </label>
-                  <label className={labelClass}>Tautan tombol pemasangan
-                    <input className={inputClass} type="url" value="https://pasien.laladentist.id/patient-install.html" readOnly />
-                  </label>
-                </div>
+                <p className="rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-2 text-xs leading-5 text-emerald-900">
+                  Tombol utama mengarah ke booking online melalui browser. Pemasangan aplikasi tersedia sebagai pilihan opsional di website.
+                </p>
                 <button disabled={busy} className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-60"><Save className="h-4 w-4" />Simpan hero</button>
               </form>
               <aside className="rounded-xl border border-slate-100 bg-white p-5 shadow-sm">
@@ -344,7 +344,7 @@ export const WebsiteContentManagement: React.FC = () => {
                     <p className="mb-2 text-[10px] font-bold uppercase tracking-widest text-amber-700">Lala Dentist</p>
                     <h3 className="text-2xl font-extrabold leading-tight text-slate-900">{settings.hero_title || "Judul hero"}</h3>
                     <p className="mt-3 whitespace-pre-line text-sm leading-6 text-slate-600">{settings.hero_description || "Deskripsi hero akan tampil di sini."}</p>
-                    <span className="mt-4 inline-flex rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950">{settings.hero_button_text}</span>
+                    <span className="mt-4 inline-flex rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950">Booking online</span>
                   </div>
                 </div>
                 <p className="mt-3 text-xs leading-5 text-slate-500">Perubahan tampil kepada pengunjung setelah disimpan dan situs berhasil memuat konten terbaru.</p>
