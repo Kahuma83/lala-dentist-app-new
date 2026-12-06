@@ -1,6 +1,8 @@
 import { getOperationalMonthUtcRange } from "./accrualPeriodFilter";
 import { PatientVisitAnalyticsRecord, StaffPosition, VisitStatus } from "../types/domain";
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export type ReferralPatientType = "NEW" | "RETURNING";
 export type ReferralPatientTypeFilter = "ALL" | ReferralPatientType;
 
@@ -22,6 +24,28 @@ export interface ReferralRankingRow {
   name: string;
   position: StaffPosition;
   patientCount: number;
+}
+
+export interface ReferralAccrualSource {
+  visitId: string;
+  treatmentId: string | null;
+}
+
+export const RECAP_ROWS_PER_PAGE = 50;
+
+export function getRecapPageRows<T>(rows: T[], page: number): T[] {
+  const safePage = Number.isFinite(page) ? Math.max(1, Math.floor(page)) : 1;
+  const start = (safePage - 1) * RECAP_ROWS_PER_PAGE;
+  return rows.slice(start, start + RECAP_ROWS_PER_PAGE);
+}
+
+export function parseReferralAccrualSourceId(sourceId: string): ReferralAccrualSource | null {
+  const match = sourceId.match(/^referral:visit:([^:]+)(?::treatment:([^:]+))?$/);
+  if (!match || !UUID_PATTERN.test(match[1]) || (match[2] && !UUID_PATTERN.test(match[2]))) return null;
+  return {
+    visitId: match[1],
+    treatmentId: match[2] || null
+  };
 }
 
 export function getRecapMonthRange(
