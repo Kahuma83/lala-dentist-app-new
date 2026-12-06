@@ -8765,6 +8765,22 @@ export class SupabasePayrollRepository implements PayrollRepository {
     if (!branchId) {
       branchId = doctor?.assigned_branch_id || null;
     }
+    if (branchId) {
+      const { data: branch, error: branchError } = await supabase
+        .from("dental_branches")
+        .select("id,is_active")
+        .eq("id", branchId)
+        .maybeSingle();
+      if (branchError) {
+        throw new Error(`Gagal memeriksa status cabang payroll: ${branchError.message}`);
+      }
+      if (!branch) {
+        throw new Error("Payroll tidak dapat dibuat karena cabang tidak ditemukan.");
+      }
+      if (branch.is_active === false) {
+        throw new Error("Payroll tidak dapat dibuat karena cabang sudah nonaktif.");
+      }
+    }
 
     const candidateIds = new Set<string>([staffId]);
     candidateIds.add(staff.id);
