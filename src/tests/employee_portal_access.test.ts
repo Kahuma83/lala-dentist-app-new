@@ -35,6 +35,16 @@ describe("employee portal navigation and row-level access", () => {
     expect(portal).not.toContain("Foto profil hanya terlihat oleh Anda. Maksimal 512 KB.");
   });
 
+  it("offers a personal booking referral link to branch admins and assistants in the attendance portal", () => {
+    const portal = fs.readFileSync(portalPath, "utf-8");
+    expect(portal).toContain('["BRANCH_ADMIN", "DOCTOR_ASSISTANT"].includes(staffContext.role)');
+    expect(portal).toContain("isValidReferralStaffId(staffContext.staffId)");
+    expect(portal).toContain("https://laladentist.id/?ref=${encodeURIComponent(staffContext.staffId)}");
+    expect(portal).toContain("navigator.clipboard.writeText(referralLink)");
+    expect(portal).toContain('aria-label="Link booking referral"');
+    expect(portal).toContain("Bagikan link booking referral");
+  });
+
   it("uses the same blue brand system on login and in the employee portal", () => {
     const portal = fs.readFileSync(portalPath, "utf-8");
     const stylesheet = fs.readFileSync(path.resolve(process.cwd(), "attendance-portal/src/style.css"), "utf-8");
