@@ -55,6 +55,8 @@ export const Payments: React.FC = () => {
   const [payments, setPayments] = useState<PaymentTransaction[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [patients, setPatients] = useState<any[]>([]);
+  const [patientNamesById, setPatientNamesById] = useState<Record<string, string>>({});
+  const [patientLookupError, setPatientLookupError] = useState<string | null>(null);
   const [branches, setBranches] = useState<any[]>([]);
   const [treatments, setTreatments] = useState<TreatmentJob[]>([]);
   const [journals, setJournals] = useState<JournalEntry[]>([]);
@@ -82,6 +84,8 @@ export const Payments: React.FC = () => {
 
   const loadData = async () => {
     setLoading(true);
+    setPatientNamesById({});
+    setPatientLookupError(null);
     try {
       const results = await Promise.allSettled([
         paymentRepo.getPayments(currentUser?.role, currentUser?.branchId),
@@ -100,6 +104,36 @@ export const Payments: React.FC = () => {
       const [pmtRes, invRes, patRes, bRes, jRes, brandRes, trRes] = results;
       if (pmtRes.status === "fulfilled") setPayments(pmtRes.value);
       if (invRes.status === "fulfilled") setInvoices(invRes.value);
+      if (pmtRes.status === "fulfilled" && invRes.status === "fulfilled") {
+        const paymentInvoiceIds = new Set(pmtRes.value.map((payment) => payment.invoiceId));
+        const patientIds = Array.from(new Set(
+          invRes.value
+            .filter((invoice) => paymentInvoiceIds.has(invoice.id))
+            .map((invoice) => invoice.patientId)
+            .filter(Boolean)
+        ));
+
+        try {
+          const batchSize = 100;
+          const patientNameBatches = await Promise.all(
+            Array.from({ length: Math.ceil(patientIds.length / batchSize) }, (_, index) =>
+              patientRepo.getPatientNamesByIds(
+                patientIds.slice(index * batchSize, (index + 1) * batchSize),
+                currentUser?.role
+              )
+            )
+          );
+          const patientNames = patientNameBatches.flat().flatMap((patient) => {
+            const name = patient.fullName?.trim() || patient.name?.trim();
+            return name ? [[patient.id, name] as const] : [];
+          });
+          setPatientNamesById(Object.fromEntries(patientNames));
+        } catch (error) {
+          const detail = error instanceof Error ? ` ${error.message}` : "";
+          setPatientLookupError(`Gagal memuat nama pasien pembayaran.${detail}`);
+          console.error("[Payments] Failed to load patient names for payments:", error);
+        }
+      }
       if (patRes.status === "fulfilled") setPatients(patRes.value);
       if (bRes.status === "fulfilled") setBranches(bRes.value);
       if (jRes.status === "fulfilled") setJournals(jRes.value);
@@ -260,8 +294,12 @@ export const Payments: React.FC = () => {
   };
 
   const getPatientNameForInvoice = (invoiceId: string) => {
-    const p = getPatientForInvoice(invoiceId);
-    return p ? p.fullName : "Pasien";
+    const invoice = getInvoice(invoiceId);
+    if (!invoice) return "Pasien";
+    const patientName = patientNamesById[invoice.patientId];
+    if (patientName) return patientName;
+    const patient = getPatientForInvoice(invoiceId);
+    return patient?.fullName || patient?.name || "Pasien";
   };
 
   const getBranchForInvoice = (invoiceId: string) => {
@@ -426,6 +464,12 @@ export const Payments: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {patientLookupError && (
+        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          {patientLookupError}
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
