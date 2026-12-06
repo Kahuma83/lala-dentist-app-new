@@ -211,6 +211,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
     {
       title: "LAPORAN & ANALISA",
       items: [
+        { name: "Rekapan Super Admin", path: "/super-admin/recaps", icon: ClipboardList },
         { name: "Laporan Keuangan", path: "/super-admin/accounting", icon: BookOpen },
         { name: "Analisa Kunjungan", path: "/super-admin/analytics", icon: BarChart3 }
       ]

@@ -4747,16 +4747,27 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
 
   async listTreatments(currentUserRole?: UserRole, userBranchId?: string | null, currentUserId?: string | null): Promise<TreatmentJob[]> {
     ensureSupabaseConnected();
-    let q = supabase.from("treatment_jobs").select("*").order("created_at", { ascending: false });
-    if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId && isValidUUID(userBranchId)) {
-      q = q.eq("branch_id", userBranchId);
+    const pageSize = 1000;
+    const rows: TreatmentJob[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let q = supabase
+        .from("treatment_jobs")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true });
+      if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId && isValidUUID(userBranchId)) {
+        q = q.eq("branch_id", userBranchId);
+      }
+      if (currentUserRole === UserRole.DOCTOR && currentUserId && isValidUUID(currentUserId)) {
+        q = q.or(`doctor_id.eq.${currentUserId},assigned_doctor_id.eq.${currentUserId}`);
+      }
+      const { data, error } = await q.range(offset, offset + pageSize - 1);
+      if (error) return handleSupabaseReadError("treatment_jobs", error, []);
+      const page = (data || []).map(this.mapTreatmentFromDb);
+      rows.push(...page);
+      if (page.length < pageSize) break;
     }
-    if (currentUserRole === UserRole.DOCTOR && currentUserId && isValidUUID(currentUserId)) {
-      q = q.or(`doctor_id.eq.${currentUserId},assigned_doctor_id.eq.${currentUserId}`);
-    }
-    const { data, error } = await q;
-    if (error) return handleSupabaseReadError("treatment_jobs", error, []);
-    return (data || []).map(this.mapTreatmentFromDb);
+    return rows;
   }
 
   async listTreatmentsWithPaidInvoicesInPeriod(
@@ -5494,13 +5505,24 @@ export class SupabaseInvoiceRepository implements InvoiceRepository {
         : fixtures;
     }
     ensureSupabaseConnected();
-    let q = supabase.from("invoices").select("*").order("created_at", { ascending: false });
-    if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId) {
-      q = q.eq("branch_id", userBranchId);
+    const pageSize = 1000;
+    const invoices: Invoice[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let q = supabase
+        .from("invoices")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true });
+      if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId) {
+        q = q.eq("branch_id", userBranchId);
+      }
+      const { data, error } = await q.range(offset, offset + pageSize - 1);
+      if (error) return handleSupabaseReadError("invoices", error, []);
+      const page = (data || []).map((row: any) => this.mapInvoiceFromDb(row));
+      invoices.push(...page);
+      if (page.length < pageSize) break;
     }
-    const { data, error } = await q;
-    if (error) return handleSupabaseReadError("invoices", error, []);
-    return (data || []).map((row: any) => this.mapInvoiceFromDb(row));
+    return invoices;
   }
 
   async getInvoicePage(
@@ -6227,13 +6249,24 @@ export class SupabasePaymentRepository implements PaymentRepository {
         : fixtures;
     }
     ensureSupabaseConnected();
-    let q = supabase.from("payment_transactions").select("*").order("payment_date", { ascending: false });
-    if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId) {
-      q = q.eq("branch_id", userBranchId);
+    const pageSize = 1000;
+    const payments: PaymentTransaction[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let q = supabase
+        .from("payment_transactions")
+        .select("*")
+        .order("payment_date", { ascending: false })
+        .order("id", { ascending: true });
+      if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId) {
+        q = q.eq("branch_id", userBranchId);
+      }
+      const { data, error } = await q.range(offset, offset + pageSize - 1);
+      if (error) return handleSupabaseReadError("payment_transactions", error, []);
+      const page = (data || []).map((row: any) => this.mapPaymentFromDb(row));
+      payments.push(...page);
+      if (page.length < pageSize) break;
     }
-    const { data, error } = await q;
-    if (error) return handleSupabaseReadError("payment_transactions", error, []);
-    return (data || []).map((row: any) => this.mapPaymentFromDb(row));
+    return payments;
   }
 
   async getPaymentsByInvoice(invoiceId: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<PaymentTransaction[]> {

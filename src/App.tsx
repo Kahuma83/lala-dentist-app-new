@@ -19,6 +19,7 @@ import { Expenses } from "./pages/Expenses";
 import { LabManagement } from "./pages/LabManagement";
 import { Configuration } from "./pages/Configuration";
 import { Accounting } from "./pages/Accounting";
+import { SuperAdminRecaps } from "./pages/SuperAdminRecaps";
 import { PatientAnalytics } from "./pages/PatientAnalytics";
 import { PatientPortalHome } from "./pages/PatientPortalHome";
 import { PatientAuthPage } from "./pages/PatientAuthPage";
@@ -205,6 +206,8 @@ const AppContent: React.FC = () => {
       view = <StaffIncome />;
     } else if (path === "/super-admin/payroll") {
       view = <Payroll />;
+    } else if (path === "/super-admin/recaps") {
+      view = <SuperAdminRecaps />;
     } else if (path === "/super-admin/accounting") {
       view = <Accounting />;
     } else if (path === "/super-admin/analytics") {
