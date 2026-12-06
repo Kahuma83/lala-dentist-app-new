@@ -84,6 +84,25 @@ describe("Supabase payroll repository", () => {
     calls = [];
   });
 
+  it("rejects payroll generation for an inactive branch before saving", async () => {
+    vi.spyOn(supabaseLib.supabase, "from").mockImplementation(((table: string) =>
+      createQuery(table, calls, (call) => {
+        if (call.table === "staff") {
+          return { data: { id: "staff-1", branch_id: "branch-1", position: "ASSISTANT" }, error: null };
+        }
+        if (call.table === "dental_branches") {
+          return { data: { id: "branch-1", is_active: false }, error: null };
+        }
+        return { data: [], error: null };
+      })) as any);
+    const rpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({ data: null, error: null } as any);
+
+    await expect(payrollRepo.generateMonthlyPayroll("staff-1", 10, 2026, 2_500_000))
+      .rejects.toThrow("Payroll tidak dapat dibuat karena cabang sudah nonaktif.");
+
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
   it("deletes payroll through the guarded atomic database function", async () => {
     const rpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({ data: true, error: null } as any);
     const payrollId = "00000000-0000-4000-8000-000000000001";
@@ -457,6 +476,7 @@ describe("Supabase payroll repository", () => {
     vi.spyOn(supabaseLib.supabase, "from").mockImplementation(((table: string) =>
       createQuery(table, calls, (call) => {
         if (call.table === "staff") return { data: { id: "staff-1", branch_id: "branch-1" }, error: null };
+        if (call.table === "dental_branches") return { data: { id: "branch-1", is_active: true }, error: null };
         if (call.table === "monthly_payrolls" && call.action === "select") return { data: null, error: null };
         if (call.table === "compensation_accruals") {
           return {
