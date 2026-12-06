@@ -1,5 +1,5 @@
 import React from "react";
-import { Download, Plus, RefreshCw } from "lucide-react";
+import { ClipboardList, Clock, Download, Plus, RefreshCw, Stethoscope } from "lucide-react";
 import { Booking, BookingSource, BookingStatus, DentalDoctor } from "../types/domain";
 import { getOperationalTimeString } from "../utils/dateUtils";
 import { getBookingDoctorDisplayName } from "../utils/doctorNameUtils";
@@ -123,21 +123,37 @@ export const WeeklyBookingCalendar: React.FC<WeeklyBookingCalendarProps> = ({
                       : source === BookingSource.WALK_IN
                         ? "Walk-In"
                         : "Meja resepsionis";
-                  const treatmentSummary = getPlannedTreatmentSummary(booking.plannedTreatments || []);
+                  const treatmentSummary = getPlannedTreatmentSummary(
+                    booking.plannedTreatments || [],
+                    "Belum ada rencana tindakan"
+                  );
                   return (
                     <button
                       key={booking.id}
                       type="button"
                       onClick={() => onSelectBooking(booking)}
                       title={`${timeLabel} WIB · ${patientName} · ${doctorName} · ${duration} menit${treatmentSummary ? ` · ${treatmentSummary}` : ""} · ${sourceLabel} · ${booking.branchNameSnapshot || ""}`}
-                      className={`block w-full min-w-0 rounded-lg border p-2 text-left leading-tight ${bookingStyle(booking)} hover:brightness-[0.98]`}
+                      className={`group block w-full min-w-0 rounded-xl border p-2.5 text-left leading-tight shadow-sm transition duration-150 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${bookingStyle(booking)}`}
                     >
-                      <span className="flex min-w-0 items-center justify-between gap-1">
-                        <span className="font-mono text-[11px] font-extrabold">{timeLabel}</span>
-                        <span className="shrink-0 rounded bg-white/70 px-1 py-0.5 text-[9px] font-semibold">{duration} mnt</span>
+                      <span className="flex min-w-0 items-center justify-between gap-1.5">
+                        <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-white/75 px-1.5 py-1 font-mono text-[10px] font-extrabold">
+                          <Clock className="h-3 w-3 shrink-0" />
+                          {timeLabel}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-white/75 px-1.5 py-1 text-[9px] font-bold">{duration} mnt</span>
                       </span>
-                      <span className="mt-1 block truncate text-[10px] font-bold">{patientName}</span>
-                      <span className="mt-0.5 block truncate text-[9px] opacity-80">{doctorName}</span>
+                      <span className="mt-2 block truncate text-[11px] font-bold leading-snug">{patientName}</span>
+                      <span
+                        className="mt-1.5 flex min-w-0 items-start gap-1 text-[10px] leading-4"
+                        title={treatmentSummary}
+                      >
+                        <ClipboardList className="mt-0.5 h-3 w-3 shrink-0 opacity-75" />
+                        <span className="line-clamp-2 min-w-0 font-medium">{treatmentSummary}</span>
+                      </span>
+                      <span className="mt-1.5 flex min-w-0 items-center gap-1 truncate border-t border-current/10 pt-1.5 text-[9px] opacity-80">
+                        <Stethoscope className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{doctorName}</span>
+                      </span>
                     </button>
                   );
                 })}
