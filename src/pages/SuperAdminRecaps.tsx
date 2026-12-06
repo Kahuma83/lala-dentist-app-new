@@ -29,8 +29,11 @@ import {
   ReferralPatientTypeFilter,
   ReferralRankingRow,
   ReferralRecapBooking,
+  getRecapPageRows,
   getRecapMonthRange,
-  rankReferralPatients
+  parseReferralAccrualSourceId,
+  rankReferralPatients,
+  RECAP_ROWS_PER_PAGE
 } from "../utils/superAdminRecaps";
 import { getOperationalDateString, getTodayDateString } from "../utils/dateUtils";
 
@@ -62,6 +65,12 @@ interface InvoiceItemDbRow {
 interface InvoiceStatusDbRow {
   id: string;
   status: string;
+}
+
+interface PatientNameDbRow {
+  id: string;
+  name: string | null;
+  full_name: string | null;
 }
 
 interface RecapAccrualRow {
@@ -178,6 +187,31 @@ function chunk<T>(values: T[], size: number): T[][] {
   return result;
 }
 
+async function loadPatientNames(
+  patientIds: string[],
+  fallbackPatients: Array<{ id: string; fullName?: string; name?: string }>
+): Promise<Map<string, string>> {
+  const patientNameById = new Map(fallbackPatients.map((patient) => [
+    patient.id,
+    patient.fullName || patient.name || "Pasien"
+  ]));
+  const uniquePatientIds = [...new Set(patientIds.filter((id) => UUID_PATTERN.test(id)))];
+  for (const ids of chunk(uniquePatientIds, QUERY_BATCH_SIZE)) {
+    const rows = await loadPagedRows<PatientNameDbRow>((from, to) =>
+      supabase
+        .from("patient_profiles")
+        .select("id,name,full_name")
+        .in("id", ids)
+        .range(from, to),
+    "Gagal memuat nama pasien rekap");
+    for (const patient of rows) {
+      const name = patient.full_name?.trim() || patient.name?.trim();
+      if (name) patientNameById.set(patient.id, name);
+    }
+  }
+  return patientNameById;
+}
+
 function formatCurrency(value: number): string {
   return `Rp ${Math.round(value).toLocaleString("id-ID")}`;
 }
@@ -279,11 +313,25 @@ export const SuperAdminRecaps: React.FC = () => {
             return query.range(from, to);
           }, "Gagal memuat akrual kompensasi");
 
-          const treatmentIds = [...new Set(accrualDbRows
-            .map((row) => row.source_id)
-            .filter((id) => UUID_PATTERN.test(id)))];
+          const directTreatmentIds = new Set<string>();
+          const treatmentIds = new Set<string>();
+          const referralVisitIds = new Set<string>();
+          for (const accrual of accrualDbRows) {
+            if (UUID_PATTERN.test(accrual.source_id)) {
+              directTreatmentIds.add(accrual.source_id);
+              treatmentIds.add(accrual.source_id);
+              continue;
+            }
+            const referralSource = parseReferralAccrualSourceId(accrual.source_id);
+            if (!referralSource) continue;
+            if (referralSource.treatmentId) {
+              treatmentIds.add(referralSource.treatmentId);
+            } else {
+              referralVisitIds.add(referralSource.visitId);
+            }
+          }
           const treatments: TreatmentDbRow[] = [];
-          for (const ids of chunk(treatmentIds, QUERY_BATCH_SIZE)) {
+          for (const ids of chunk([...treatmentIds], QUERY_BATCH_SIZE)) {
             const batch = await loadPagedRows<TreatmentDbRow>((from, to) =>
               supabase
                 .from("treatment_jobs")
@@ -293,9 +341,19 @@ export const SuperAdminRecaps: React.FC = () => {
             "Gagal memuat rincian tindakan untuk rekap");
             treatments.push(...batch);
           }
+          for (const ids of chunk([...referralVisitIds], QUERY_BATCH_SIZE)) {
+            const batch = await loadPagedRows<TreatmentDbRow>((from, to) =>
+              supabase
+                .from("treatment_jobs")
+                .select("id,patient_id,branch_id,visit_id,service_name_snapshot")
+                .in("visit_id", ids)
+                .range(from, to),
+            "Gagal memuat rincian tindakan untuk referral");
+            treatments.push(...batch);
+          }
 
           const invoiceItems: InvoiceItemDbRow[] = [];
-          for (const ids of chunk(treatmentIds, QUERY_BATCH_SIZE)) {
+          for (const ids of chunk([...directTreatmentIds], QUERY_BATCH_SIZE)) {
             const batch = await loadPagedRows<InvoiceItemDbRow>((from, to) =>
               supabase
                 .from("invoice_items")
@@ -322,11 +380,21 @@ export const SuperAdminRecaps: React.FC = () => {
               .filter((id): id is string => Boolean(id))
           );
           const treatmentById = new Map(treatments.map((treatment) => [treatment.id, treatment]));
+          const treatmentByVisitId = new Map(treatments.map((treatment) => [treatment.visit_id, treatment]));
           const branchNameById = new Map(branches.map((branch) => [branch.id, branch.name]));
-          const patientNameById = new Map(patients.map((patient) => [
-            patient.id,
-            patient.fullName || patient.name || "Pasien"
-          ]));
+          const patientNameById = await loadPatientNames(
+            treatments.map((treatment) => treatment.patient_id),
+            patients
+          );
+          const treatmentForAccrual = (accrual: CompensationAccrual): TreatmentDbRow | undefined => {
+            const directTreatment = treatmentById.get(accrual.sourceId);
+            if (directTreatment) return directTreatment;
+            const referralSource = parseReferralAccrualSourceId(accrual.sourceId);
+            if (!referralSource) return undefined;
+            return referralSource.treatmentId
+              ? treatmentById.get(referralSource.treatmentId)
+              : treatmentByVisitId.get(referralSource.visitId);
+          };
           const doctorByStaffId = new Map<string, (typeof doctors)[number]>();
           for (const doctor of doctors) {
             doctorByStaffId.set(doctor.id, doctor);
@@ -345,7 +413,7 @@ export const SuperAdminRecaps: React.FC = () => {
           const selectedRows = accruals.flatMap((accrual) => {
             const isJapel = activeTab === "JAPEL";
             const ruleType = accrual.ruleTypeSnapshot || "";
-            const treatment = treatmentById.get(accrual.sourceId);
+            const treatment = treatmentForAccrual(accrual);
             const doctor = doctorByStaffId.get(accrual.staffId);
             const staffMember = staffById.get(accrual.staffId);
             if (isJapel) {
@@ -514,10 +582,12 @@ export const SuperAdminRecaps: React.FC = () => {
             rows.push(treatment);
             treatmentsByVisit.set(treatment.visitId, rows);
           }
-          const patientNameById = new Map(patients.map((patient) => [
-            patient.id,
-            patient.fullName || patient.name || "Pasien"
-          ]));
+          const scopedPatientIds = [
+            ...invoicesInScope.map((invoice) => invoice.patientId),
+            ...visitsInScope.map((visit) => visit.patientId),
+            ...paymentsInScope.map((payment) => invoiceById.get(payment.invoiceId)?.patientId || "")
+          ];
+          const patientNameById = await loadPatientNames(scopedPatientIds, patients);
           const branchNameById = new Map(branches.map((branch) => [branch.id, branch.name]));
           const results: HistoryRecapRow[] = [];
           const visitedIds = new Set<string>();
@@ -914,21 +984,63 @@ const RecapSummary: React.FC<{ label: string; value: string }> = ({ label, value
   </div>
 );
 
-const RecapTable: React.FC<{ headers: string[]; rows: string[][]; empty: string }> = ({ headers, rows, empty }) => (
-  <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
-    <table className="w-full min-w-[700px] text-left text-xs">
-      <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
-        <tr>{headers.map((header) => <th key={header} className="whitespace-nowrap px-4 py-3 font-semibold">{header}</th>)}</tr>
-      </thead>
-      <tbody className="divide-y divide-slate-100 text-slate-700">
-        {rows.length ? rows.map((row, index) => (
-          <tr key={`${index}-${row[0]}`} className="hover:bg-slate-50">
-            {row.map((cell, cellIndex) => <td key={`${index}-${cellIndex}`} className="px-4 py-3">{cell}</td>)}
-          </tr>
-        )) : (
-          <tr><td colSpan={headers.length} className="px-4 py-10 text-center text-slate-500">{empty}</td></tr>
-        )}
-      </tbody>
-    </table>
-  </div>
-);
+const RecapTable: React.FC<{ headers: string[]; rows: string[][]; empty: string }> = ({ headers, rows, empty }) => {
+  const [page, setPage] = useState(1);
+  const pageCount = Math.max(1, Math.ceil(rows.length / RECAP_ROWS_PER_PAGE));
+  const currentPage = Math.min(page, pageCount);
+  const pageRows = getRecapPageRows(rows, currentPage);
+  const firstRow = rows.length ? (currentPage - 1) * RECAP_ROWS_PER_PAGE + 1 : 0;
+  const lastRow = Math.min(currentPage * RECAP_ROWS_PER_PAGE, rows.length);
+
+  useEffect(() => {
+    setPage(1);
+  }, [rows]);
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[700px] text-left text-xs">
+          <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+            <tr>{headers.map((header) => <th key={header} className="whitespace-nowrap px-4 py-3 font-semibold">{header}</th>)}</tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 text-slate-700">
+            {pageRows.length ? pageRows.map((row, index) => {
+              const rowIndex = firstRow + index - 1;
+              return (
+                <tr key={`${rowIndex}-${row[0]}`} className="hover:bg-slate-50">
+                  {row.map((cell, cellIndex) => <td key={`${rowIndex}-${cellIndex}`} className="px-4 py-3">{cell}</td>)}
+                </tr>
+              );
+            }) : (
+              <tr><td colSpan={headers.length} className="px-4 py-10 text-center text-slate-500">{empty}</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {rows.length > 0 && (
+        <div className="flex flex-col gap-2 border-t border-slate-100 px-4 py-3 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between">
+          <span>Menampilkan {firstRow}-{lastRow} dari {rows.length} baris</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              disabled={currentPage === 1}
+              className="rounded-md border border-slate-200 px-3 py-1.5 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Sebelumnya
+            </button>
+            <span>Halaman {currentPage} dari {pageCount}</span>
+            <button
+              type="button"
+              onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
+              disabled={currentPage === pageCount}
+              className="rounded-md border border-slate-200 px-3 py-1.5 font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Berikutnya
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

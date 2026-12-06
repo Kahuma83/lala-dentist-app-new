@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   getRecapMonthRange,
+  getRecapPageRows,
   rankReferralPatients,
+  parseReferralAccrualSourceId,
+  RECAP_ROWS_PER_PAGE,
   ReferralRecapStaff,
   ReferralRecapBooking
 } from "../utils/superAdminRecaps";
@@ -14,6 +17,29 @@ describe("Super Admin recap helpers", () => {
       endExclusive: "2026-03-31T17:00:00.000Z"
     });
     expect(getRecapMonthRange("2026-04", "2026-03")).toBeNull();
+  });
+
+  it("limits recap tables to 50 rows per page", () => {
+    const rows = Array.from({ length: 123 }, (_, index) => index);
+    expect(RECAP_ROWS_PER_PAGE).toBe(50);
+    expect(getRecapPageRows(rows, 1)).toHaveLength(50);
+    expect(getRecapPageRows(rows, 2)).toEqual(rows.slice(50, 100));
+    expect(getRecapPageRows(rows, 3)).toEqual(rows.slice(100));
+    expect(getRecapPageRows(rows, 4)).toEqual([]);
+  });
+
+  it("resolves legacy and treatment-specific referral accrual source IDs", () => {
+    const visitId = "11111111-1111-4111-8111-111111111111";
+    const treatmentId = "22222222-2222-4222-8222-222222222222";
+    expect(parseReferralAccrualSourceId(`referral:visit:${visitId}`)).toEqual({
+      visitId,
+      treatmentId: null
+    });
+    expect(parseReferralAccrualSourceId(`referral:visit:${visitId}:treatment:${treatmentId}`)).toEqual({
+      visitId,
+      treatmentId
+    });
+    expect(parseReferralAccrualSourceId("referral:visit:invalid")).toBeNull();
   });
 
   it("ranks unique referred patients and filters new versus returning patients", () => {
