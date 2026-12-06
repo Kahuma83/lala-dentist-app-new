@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { MockDatabase } from "../data/mockData";
 import { MockPayrollRepository, MockAccountingRepository } from "../repositories/mockRepositories";
-import { PayrollStatus, JournalSourceType, UserRole, JournalStatus } from "../types/domain";
+import { EmploymentStatus, PayrollStatus, JournalSourceType, StaffPosition, UserRole, JournalStatus } from "../types/domain";
 import { AppClock } from "../utils/clock";
 
 describe("HR-5: Payroll Accounting Integration", () => {
@@ -14,6 +14,31 @@ describe("HR-5: Payroll Accounting Integration", () => {
     AppClock.reset();
     payrollRepo = new MockPayrollRepository();
     accRepo = new MockAccountingRepository();
+  });
+
+  it("does not generate payroll for an inactive branch", async () => {
+    const inactiveBranch = db.branches.find((branch) => branch.id === "branch-kampus");
+    if (!inactiveBranch) throw new Error("Test branch not found");
+    inactiveBranch.isActive = false;
+    inactiveBranch.active = false;
+    db.staff.push({
+      id: "staff-inactive-branch-payroll",
+      employeeCode: "EMP-INACTIVE",
+      fullName: "Staff Cabang Nonaktif",
+      phone: "",
+      position: StaffPosition.ASSISTANT,
+      employmentStatus: EmploymentStatus.ACTIVE,
+      joinDate: "2026-01-01",
+      active: true,
+      branchId: inactiveBranch.id,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z"
+    });
+    const existingPayrollCount = db.payrolls.length;
+
+    await expect(payrollRepo.generateMonthlyPayroll("staff-inactive-branch-payroll", 9, 2026, 2_500_000))
+      .rejects.toThrow("Payroll tidak dapat dibuat karena cabang sudah nonaktif.");
+    expect(db.payrolls).toHaveLength(existingPayrollCount);
   });
 
   // Helper to prepare a standard payroll with different items

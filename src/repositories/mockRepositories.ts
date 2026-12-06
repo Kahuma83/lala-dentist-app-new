@@ -6528,6 +6528,12 @@ export class MockPayrollRepository implements PayrollRepository {
 
     const payrollKeyId = staff?.id || doctor?.staffId || doctor?.id || staffId;
     const staffBranchId = requestedBranchId || staff?.branchId || doctor?.assignedBranchId || null;
+    const payrollBranch = staffBranchId
+      ? db.branches.find((branch: DentalBranch) => branch.id === staffBranchId)
+      : null;
+    if (payrollBranch && (payrollBranch.isActive === false || payrollBranch.active === false)) {
+      throw new Error("Payroll tidak dapat dibuat karena cabang sudah nonaktif.");
+    }
     const payrollId = `payroll-${payrollKeyId}-${staffBranchId || "global"}-${year}-${month}`;
     const periodDate = `${year}-${String(month).padStart(2, "0")}-15`;
 
