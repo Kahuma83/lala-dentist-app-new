@@ -26,6 +26,7 @@ import {
   UserRole
 } from "../types/domain";
 import {
+  aggregateRecipientCompensation,
   ReferralPatientTypeFilter,
   ReferralRankingRow,
   ReferralRecapBooking,
@@ -728,6 +729,21 @@ export const SuperAdminRecaps: React.FC = () => {
   const reportRows = accrualRows.filter((row) =>
     activeTab !== "JAPEL" || doctors.some((doctor) => doctor.id === row.staffId || doctor.staffId === row.staffId)
   );
+  const recipientTotals = useMemo(() => {
+    const rows = activeTab === "JAPEL" ? reportRows : accrualRows;
+    return aggregateRecipientCompensation(rows.map((row) => {
+      const doctor = activeTab === "JAPEL"
+        ? doctors.find((candidate) => candidate.id === row.staffId || candidate.staffId === row.staffId)
+        : undefined;
+      return {
+        recipientId: doctor?.staffId || doctor?.id || row.staffId,
+        recipientName: row.staffName,
+        position: row.position,
+        branchName: row.branchName,
+        amount: row.amount
+      };
+    }));
+  }, [activeTab, accrualRows, doctors, reportRows]);
 
   const performHistorySearch = () => {
     setSubmittedHistoryQuery(historyQuery.trim());
@@ -824,6 +840,19 @@ export const SuperAdminRecaps: React.FC = () => {
       {!loading && !error && activeTab === "JAPEL" && (
         <section className="space-y-4">
           <RecapSummary label="Total Japel dokter" value={formatCurrency(reportRows.reduce((sum, row) => sum + row.amount, 0))} />
+          <div>
+            <h2 className="mb-2 text-sm font-bold text-slate-800">Total Japel per penerima</h2>
+            <RecapTable
+              headers={["Dokter", "Cabang", "Jumlah Rincian", "Total Japel"]}
+              rows={recipientTotals.map((row) => [
+                row.recipientName,
+                row.branchNames.join(", "),
+                row.itemCount.toLocaleString("id-ID"),
+                formatCurrency(row.totalAmount)
+              ])}
+              empty="Belum ada Japel dokter untuk diringkas pada periode ini."
+            />
+          </div>
           <RecapTable
             headers={["Tanggal", "Dokter", "Cabang", "Pasien", "Tindakan", "Japel"]}
             rows={reportRows.map((row) => [row.date, row.staffName, row.branchName, row.patientName, row.treatmentName, formatCurrency(row.amount)])}
@@ -835,6 +864,20 @@ export const SuperAdminRecaps: React.FC = () => {
       {!loading && !error && activeTab === "STAFF_INCENTIVES" && (
         <section className="space-y-4">
           <RecapSummary label="Total insentif asisten/admin" value={formatCurrency(accrualRows.reduce((sum, row) => sum + row.amount, 0))} />
+          <div>
+            <h2 className="mb-2 text-sm font-bold text-slate-800">Total insentif per penerima</h2>
+            <RecapTable
+              headers={["Penerima", "Posisi", "Cabang", "Jumlah Rincian", "Total Insentif"]}
+              rows={recipientTotals.map((row) => [
+                row.recipientName,
+                row.position,
+                row.branchNames.join(", "),
+                row.itemCount.toLocaleString("id-ID"),
+                formatCurrency(row.totalAmount)
+              ])}
+              empty="Belum ada insentif asisten/admin untuk diringkas pada periode ini."
+            />
+          </div>
           <RecapTable
             headers={["Tanggal", "Nama", "Posisi", "Cabang", "Pasien", "Tindakan", "Jenis", "Jumlah"]}
             rows={accrualRows.map((row) => [row.date, row.staffName, row.position, row.branchName, row.patientName, row.treatmentName, row.type, formatCurrency(row.amount)])}
