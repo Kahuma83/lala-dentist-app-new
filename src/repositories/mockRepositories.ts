@@ -10434,6 +10434,53 @@ export class MockLabRepository implements LabRepository {
     return { ...order };
   }
 
+  async createLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    receivedDate: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    invoiceAmount: number;
+    reason: string;
+  }): Promise<LabOrder> {
+    const treatment = db.treatmentJobs.find((item) => item.id === data.treatmentJobId);
+    const service = treatment && db.services.find((item) => item.id === treatment.serviceId);
+    if (!treatment || !service || !isLabOrderCandidateService(service)) {
+      throw new Error("Koreksi hanya dapat dibuat untuk tindakan yang memerlukan laboratorium.");
+    }
+    if (treatment.status !== "SELESAI" && treatment.status !== "DISERAHKAN") {
+      throw new Error("Koreksi lab terlambat hanya tersedia untuk tindakan yang sudah selesai atau diserahkan.");
+    }
+    if (db.labOrders.some((order) => order.treatmentJobId === treatment.id)) {
+      throw new Error("Tindakan ini sudah memiliki order laboratorium.");
+    }
+    if (!data.labName.trim() || !data.invoiceNumber.trim() || !Number.isSafeInteger(data.invoiceAmount) || data.invoiceAmount <= 0) {
+      throw new Error("Nama lab, nomor nota, dan nominal nota wajib valid.");
+    }
+    if (data.reason.trim().length < 5 || data.reason.trim().length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+    const receivedAt = new Date(`${data.receivedDate}T00:00:00.000Z`).toISOString();
+    const now = AppClock.nowISO();
+    const order: LabOrder = {
+      id: `lab-order-${Date.now()}`,
+      treatmentJobId: treatment.id,
+      branchId: treatment.branchId,
+      labName: data.labName.trim(),
+      status: "RECEIVED",
+      receivedAt,
+      invoiceReceivedAt: now,
+      invoiceNumber: data.invoiceNumber.trim(),
+      invoiceDate: data.invoiceDate,
+      invoiceAmount: data.invoiceAmount,
+      lateCorrectionReason: data.reason.trim(),
+      createdAt: now,
+      updatedAt: now
+    };
+    db.labOrders = [order, ...db.labOrders];
+    return { ...order };
+  }
+
   async updateLabOrder(
     id: string,
     updates: Partial<Pick<LabOrder, "labName" | "status" | "expectedAt" | "sentAt" | "receivedAt" | "invoiceReceivedAt" | "invoiceNumber" | "invoiceDate" | "invoiceAmount">>

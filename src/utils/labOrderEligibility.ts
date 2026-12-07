@@ -28,3 +28,18 @@ export function isPendingLabOrderTreatment(
     && (!branchFilter || treatment.branchId === branchFilter)
   );
 }
+
+export function isLateLabOrderCorrectionCandidate(
+  treatment: Pick<TreatmentJob, "branchId" | "status">,
+  service: Pick<MasterService, "name" | "category" | "clinicalCategory" | "requiresLab"> | undefined,
+  hasLabOrder: boolean,
+  branchFilter?: string | null
+): boolean {
+  return Boolean(
+    service
+    && isLabOrderCandidateService(service)
+    && !hasLabOrder
+    && (treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN)
+    && (!branchFilter || treatment.branchId === branchFilter)
+  );
+}

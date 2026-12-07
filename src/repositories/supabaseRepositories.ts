@@ -10996,6 +10996,8 @@ export class SupabaseLabRepository implements LabRepository {
       invoiceNumber: row.invoice_number || null,
       invoiceDate: row.invoice_date || null,
       invoiceAmount: row.invoice_amount == null ? null : Number(row.invoice_amount),
+      lateCorrectionReason: row.late_correction_reason || null,
+      lateCorrectionBy: row.late_correction_by || null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
@@ -11051,6 +11053,31 @@ export class SupabaseLabRepository implements LabRepository {
       created_by: data.createdBy || null
     }).select("*").single();
     if (error) throw new Error(`Gagal membuat order laboratorium: ${error.message}`);
+    return this.mapLabOrder(row);
+  }
+
+  async createLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    receivedDate: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    invoiceAmount: number;
+    reason: string;
+  }): Promise<LabOrder> {
+    ensureSupabaseConnected();
+    const { data: rows, error } = await supabase.rpc("record_late_lab_order_for_completed_treatment", {
+      p_treatment_id: data.treatmentJobId,
+      p_lab_name: data.labName.trim(),
+      p_received_date: data.receivedDate,
+      p_invoice_number: data.invoiceNumber.trim(),
+      p_invoice_date: data.invoiceDate,
+      p_invoice_amount: data.invoiceAmount,
+      p_reason: data.reason.trim()
+    });
+    if (error) throw new Error(`Gagal mencatat koreksi order laboratorium terlambat: ${error.message}`);
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    if (!row) throw new Error("Koreksi order laboratorium tidak tersimpan.");
     return this.mapLabOrder(row);
   }
 

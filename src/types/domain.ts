@@ -759,6 +759,8 @@ export interface LabOrder {
   invoiceNumber?: string | null;
   invoiceDate?: string | null;
   invoiceAmount?: number | null;
+  lateCorrectionReason?: string | null;
+  lateCorrectionBy?: string | null;
   createdAt: string;
   updatedAt: string;
 }
