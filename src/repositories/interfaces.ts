@@ -823,6 +823,15 @@ export interface LabRepository {
     expectedAt?: string | null;
     createdBy?: string;
   }): Promise<LabOrder>;
+  createLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    receivedDate: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    invoiceAmount: number;
+    reason: string;
+  }): Promise<LabOrder>;
   updateLabOrder(
     id: string,
     updates: Partial<Pick<LabOrder, "labName" | "status" | "expectedAt" | "sentAt" | "receivedAt" | "invoiceReceivedAt" | "invoiceNumber" | "invoiceDate" | "invoiceAmount">>

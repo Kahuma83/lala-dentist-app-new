@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { TreatmentJobStatus } from "../types/domain";
-import { isLabOrderCandidateService, isPendingLabOrderTreatment } from "../utils/labOrderEligibility";
+import {
+  isLabOrderCandidateService,
+  isLateLabOrderCorrectionCandidate,
+  isPendingLabOrderTreatment
+} from "../utils/labOrderEligibility";
 
 describe("isLabOrderCandidateService", () => {
   it("allows branch admins to select prosthodontic and denture treatments", () => {
@@ -62,5 +66,33 @@ describe("isLabOrderCandidateService", () => {
       false,
       "branch-1"
     )).toBe(false);
+  });
+});
+
+describe("isLateLabOrderCorrectionCandidate", () => {
+  const service = { name: "Insersi GIPAL", category: "PROSTHODONTIC" };
+
+  it("allows completed eligible treatments with no lab order in the selected branch", () => {
+    expect(isLateLabOrderCorrectionCandidate({
+      branchId: "branch-1",
+      status: TreatmentJobStatus.SELESAI
+    }, service, false, "branch-1")).toBe(true);
+    expect(isLateLabOrderCorrectionCandidate({
+      branchId: "branch-1",
+      status: TreatmentJobStatus.DISERAHKAN
+    }, service, false, "branch-1")).toBe(true);
+  });
+
+  it("rejects active treatments, unrelated services, existing orders, and other branches", () => {
+    const treatment = { branchId: "branch-1", status: TreatmentJobStatus.SELESAI };
+
+    expect(isLateLabOrderCorrectionCandidate(
+      { ...treatment, status: TreatmentJobStatus.DALAM_PROSES }, service, false, "branch-1"
+    )).toBe(false);
+    expect(isLateLabOrderCorrectionCandidate(
+      treatment, { name: "Scaling", category: "PREVENTIVE" }, false, "branch-1"
+    )).toBe(false);
+    expect(isLateLabOrderCorrectionCandidate(treatment, service, true, "branch-1")).toBe(false);
+    expect(isLateLabOrderCorrectionCandidate(treatment, service, false, "branch-2")).toBe(false);
   });
 });

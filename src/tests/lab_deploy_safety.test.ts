@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { MockDatabase } from "../data/mockData";
-import { MockTreatmentRepository, MockVisitRepository } from "../repositories/mockRepositories";
+import { MockLabRepository, MockTreatmentRepository, MockVisitRepository } from "../repositories/mockRepositories";
 import { AccountingPostingService } from "../services/accountingPostingService";
 import {
   InvoiceStatus,
@@ -160,6 +160,54 @@ describe("Lab deployment safety", () => {
 
     expect(completed.status).toBe(TreatmentJobStatus.SELESAI);
     expect(completed.priceSnapshot).toBe(600000);
+  });
+
+  it("records a late lab order without changing the completed treatment", async () => {
+    const visit = await new MockVisitRepository().createVisit({
+      patientId: "patient-1",
+      branchId: "branch-gebang",
+      visitType: VisitType.WALK_IN,
+      bookingId: null,
+      doctorId: "doc-syafira"
+    });
+    const treatment = await new MockTreatmentRepository().createTreatmentJob({
+      visitId: visit.id,
+      serviceId: "service-gipal-insertion",
+      doctorId: "doc-syafira",
+      priceSnapshot: 1200000
+    }, UserRole.DOCTOR, visit.branchId, "doc-syafira");
+    const db = MockDatabase.getInstance();
+    const storedTreatment = db.treatmentJobs.find((item) => item.id === treatment.id)!;
+    storedTreatment.status = TreatmentJobStatus.SELESAI;
+    storedTreatment.completedAt = AppClock.nowISO();
+    const originalCompletedAt = storedTreatment.completedAt;
+    const originalLabRequestedAt = storedTreatment.labRequestedAt;
+
+    const order = await new MockLabRepository().createLateLabOrder({
+      treatmentJobId: treatment.id,
+      labName: "Laboratorium Gigi",
+      receivedDate: "2027-03-13",
+      invoiceNumber: "LAB-001",
+      invoiceDate: "2027-03-13",
+      invoiceAmount: 300000,
+      reason: "Order terlewat saat tindakan selesai"
+    });
+
+    expect(order.status).toBe("RECEIVED");
+    expect(order.invoiceAmount).toBe(300000);
+    expect(order.lateCorrectionReason).toBe("Order terlewat saat tindakan selesai");
+    expect(storedTreatment.status).toBe(TreatmentJobStatus.SELESAI);
+    expect(storedTreatment.completedAt).toBe(originalCompletedAt);
+    expect(storedTreatment.labRequestedAt).toBe(originalLabRequestedAt);
+    await expect(new MockLabRepository().createLateLabOrder({
+      treatmentJobId: treatment.id,
+      labName: "Laboratorium Gigi",
+      receivedDate: "2027-03-13",
+      invoiceNumber: "LAB-001",
+      invoiceDate: "2027-03-13",
+      invoiceAmount: 300000,
+      reason: "Duplikasi koreksi order"
+    })).rejects.toThrow("sudah memiliki order");
   });
 
   it("blocks lab payment journals from generic expense corrections", async () => {

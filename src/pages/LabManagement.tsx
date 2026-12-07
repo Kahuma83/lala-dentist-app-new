@@ -10,7 +10,10 @@ import {
   Wallet
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
-import { isPendingLabOrderTreatment } from "../utils/labOrderEligibility";
+import {
+  isLateLabOrderCorrectionCandidate,
+  isPendingLabOrderTreatment
+} from "../utils/labOrderEligibility";
 import {
   AccountCategory,
   AccountType,
@@ -81,6 +84,15 @@ export const LabManagement: React.FC = () => {
   const [labName, setLabName] = useState("");
   const [expectedAt, setExpectedAt] = useState("");
 
+  const [isLateCorrectionModalOpen, setIsLateCorrectionModalOpen] = useState(false);
+  const [lateCorrectionTreatmentId, setLateCorrectionTreatmentId] = useState("");
+  const [lateLabName, setLateLabName] = useState("");
+  const [lateReceivedDate, setLateReceivedDate] = useState(today());
+  const [lateInvoiceNumber, setLateInvoiceNumber] = useState("");
+  const [lateInvoiceDate, setLateInvoiceDate] = useState(today());
+  const [lateInvoiceAmount, setLateInvoiceAmount] = useState(0);
+  const [lateCorrectionReason, setLateCorrectionReason] = useState("");
+
   const [invoiceOrder, setInvoiceOrder] = useState<LabOrder | null>(null);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
@@ -140,6 +152,19 @@ export const LabManagement: React.FC = () => {
       );
     }),
     [treatmentJobs, serviceById, orderTreatmentIds, branchFilter]
+  );
+  const lateCorrectionTreatmentIds = useMemo(
+    () => new Set(orders.map((order) => order.treatmentJobId)),
+    [orders]
+  );
+  const lateCorrectionTreatments = useMemo(
+    () => treatmentJobs.filter((treatment) => isLateLabOrderCorrectionCandidate(
+      treatment,
+      serviceById.get(treatment.serviceId),
+      lateCorrectionTreatmentIds.has(treatment.id),
+      branchFilter
+    )),
+    [treatmentJobs, serviceById, lateCorrectionTreatmentIds, branchFilter]
   );
 
   const labExpenseAccounts = useMemo(
@@ -232,6 +257,71 @@ export const LabManagement: React.FC = () => {
       await loadOrders();
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Gagal membuat order laboratorium.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const openLateCorrection = () => {
+    setActionError(null);
+    setSuccessMessage(null);
+    setLateCorrectionTreatmentId(lateCorrectionTreatments[0]?.id || "");
+    setLateLabName("");
+    setLateReceivedDate(today());
+    setLateInvoiceNumber("");
+    setLateInvoiceDate(today());
+    setLateInvoiceAmount(0);
+    setLateCorrectionReason("");
+    setIsLateCorrectionModalOpen(true);
+  };
+
+  const handleCreateLateLabOrder = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const treatment = treatmentById.get(lateCorrectionTreatmentId);
+    if (
+      !treatment
+      || !lateLabName.trim()
+      || !lateReceivedDate
+      || !lateInvoiceNumber.trim()
+      || !lateInvoiceDate
+      || !Number.isSafeInteger(lateInvoiceAmount)
+      || lateInvoiceAmount <= 0
+      || lateCorrectionReason.trim().length < 5
+    ) {
+      setActionError("Lengkapi tindakan, data laboratorium, nota, nominal, dan alasan koreksi dengan benar.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    setActionError(null);
+    setSuccessMessage(null);
+    try {
+      await repos.lab.createLateLabOrder({
+        treatmentJobId: treatment.id,
+        labName: lateLabName,
+        receivedDate: lateReceivedDate,
+        invoiceNumber: lateInvoiceNumber,
+        invoiceDate: lateInvoiceDate,
+        invoiceAmount: lateInvoiceAmount,
+        reason: lateCorrectionReason
+      });
+      setIsLateCorrectionModalOpen(false);
+      setSuccessMessage("Koreksi order lab tersimpan; status dan tanggal klinis tindakan tidak diubah.");
+      await loadOrders();
+      try {
+        const accruals = await compRepo.calculateAndAccrueForTreatment(treatment.id);
+        setSuccessMessage(accruals.length > 0
+          ? `Koreksi tersimpan dan ${accruals.length} akrual kompensasi baru dihitung.`
+          : "Koreksi tersimpan. Akrual kompensasi baru tidak dibuat; periksa pelunasan invoice pasien dan akrual yang sudah ada.");
+      } catch (error) {
+        setActionError(
+          `Koreksi tersimpan, tetapi kompensasi belum berhasil dihitung: ${
+            error instanceof Error ? error.message : "kesalahan tidak diketahui"
+          }`
+        );
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Gagal mencatat koreksi order laboratorium terlambat.");
     } finally {
       setIsSubmitting(false);
     }
@@ -450,15 +540,25 @@ export const LabManagement: React.FC = () => {
         </div>
         <div className="flex flex-wrap gap-2">
           {currentUser?.role === UserRole.SUPER_ADMIN && (
-            <select
-              aria-label="Filter cabang"
-              value={selectedBranchId || "ALL"}
-              onChange={(event) => setSelectedBranchId(event.target.value === "ALL" ? null : event.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-            >
-              <option value="ALL">Semua Cabang</option>
-              {branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
-            </select>
+            <>
+              <select
+                aria-label="Filter cabang"
+                value={selectedBranchId || "ALL"}
+                onChange={(event) => setSelectedBranchId(event.target.value === "ALL" ? null : event.target.value)}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+              >
+                <option value="ALL">Semua Cabang</option>
+                {branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
+              </select>
+              <button
+                type="button"
+                onClick={openLateCorrection}
+                disabled={lateCorrectionTreatments.length === 0}
+                className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Koreksi Lab Terlambat
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -563,6 +663,9 @@ export const LabManagement: React.FC = () => {
                   <td className="px-4 py-3">
                     <p className="font-medium text-slate-800">{order.labName}</p>
                     {order.expectedAt && <p className="mt-1 text-[10px] text-slate-500">Target: {order.expectedAt}</p>}
+                    {currentUser?.role === UserRole.SUPER_ADMIN && order.lateCorrectionReason && (
+                      <p className="mt-1 max-w-xs text-[10px] text-rose-700">Koreksi terlambat: {order.lateCorrectionReason}</p>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <span className={`inline-flex rounded-full px-2 py-1 text-[10px] font-semibold ${
@@ -687,6 +790,67 @@ export const LabManagement: React.FC = () => {
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setIsOrderModalOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">Batal</button>
               <button disabled={isSubmitting || eligibleTreatments.length === 0} className="rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{isSubmitting ? "Menyimpan..." : "Buat Order"}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {isLateCorrectionModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/40 p-4">
+          <form onSubmit={handleCreateLateLabOrder} className="my-6 w-full max-w-xl space-y-4 rounded-xl bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">Koreksi Order Lab Terlambat</h3>
+              <button type="button" onClick={() => setIsLateCorrectionModalOpen(false)} className="text-slate-500">Tutup</button>
+            </div>
+            <p className="rounded-lg bg-amber-50 p-3 text-[11px] leading-5 text-amber-900">
+              Gunakan hanya jika tindakan gigi palsu/prostodonti sudah selesai tetapi order lab terlewat. Koreksi ini membuat order berstatus diterima dan menyimpan audit; tidak mengubah status atau tanggal klinis tindakan.
+            </p>
+            <label className="block text-xs font-semibold text-slate-700">
+              Tindakan selesai
+              <select
+                value={lateCorrectionTreatmentId}
+                onChange={(event) => setLateCorrectionTreatmentId(event.target.value)}
+                required
+                className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal"
+              >
+                {lateCorrectionTreatments.map((treatment) => (
+                  <option key={treatment.id} value={treatment.id}>
+                    {getTreatmentPatientName(treatment)} — {treatment.serviceNameSnapshot}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Nama laboratorium
+                <input value={lateLabName} onChange={(event) => setLateLabName(event.target.value)} required maxLength={150} className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700">
+                Tanggal hasil diterima
+                <input type="date" value={lateReceivedDate} onChange={(event) => setLateReceivedDate(event.target.value)} required max={today()} className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700">
+                Nomor nota lab
+                <input value={lateInvoiceNumber} onChange={(event) => setLateInvoiceNumber(event.target.value)} required maxLength={100} className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700">
+                Tanggal nota
+                <input type="date" value={lateInvoiceDate} onChange={(event) => setLateInvoiceDate(event.target.value)} required max={today()} className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
+                Biaya aktual lab (Rp)
+                <input type="number" min={1} step={1} value={lateInvoiceAmount || ""} onChange={(event) => setLateInvoiceAmount(Number(event.target.value) || 0)} required className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
+              </label>
+            </div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Alasan koreksi
+              <textarea value={lateCorrectionReason} onChange={(event) => setLateCorrectionReason(event.target.value)} required minLength={5} maxLength={500} rows={3} className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setIsLateCorrectionModalOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">Batal</button>
+              <button disabled={isSubmitting || lateCorrectionTreatments.length === 0} className="rounded-lg bg-rose-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                {isSubmitting ? "Menyimpan..." : "Simpan Koreksi"}
+              </button>
             </div>
           </form>
         </div>
