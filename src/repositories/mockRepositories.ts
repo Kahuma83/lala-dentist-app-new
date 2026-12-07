@@ -132,6 +132,9 @@ import {
   RecurringExpensePlan,
   RecurringExpenseType,
   GeneralLedgerEntry,
+  BranchFinanceReviewRequest,
+  BranchFinanceReviewRequestStatus,
+  CreateBranchFinanceReviewRequestInput,
   Attendance,
   AttendanceStatus,
   AttendanceMethod,
@@ -8297,20 +8300,11 @@ export class MockAccountingRepository implements AccountingRepository {
     currentUserRole?: UserRole,
     userBranchId?: string | null
   ): Promise<IncomeStatementReport> {
-    if (
-      currentUserRole === UserRole.DOCTOR ||
-      currentUserRole === UserRole.DOCTOR_ASSISTANT ||
-      currentUserRole === UserRole.PATIENT
-    ) {
-      throw new Error("Akses ditolak: Hanya Administrator yang dapat melihat Laporan Keuangan");
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat melihat Laporan Laba Rugi");
     }
 
-    const effectiveBranchId =
-      currentUserRole === UserRole.BRANCH_ADMIN
-        ? userBranchId
-        : query?.branchId === "ALL"
-        ? undefined
-        : query?.branchId;
+    const effectiveBranchId = query?.branchId === "ALL" ? undefined : query?.branchId;
 
     // Filter valid POSTED journals
     const validJournals = (db.journals || []).filter((j: JournalEntry) => {
@@ -8388,6 +8382,90 @@ export class MockAccountingRepository implements AccountingRepository {
       netIncome: totalRevenue - totalExpense,
       generatedAt: AppClock.nowISO()
     };
+  }
+
+  async listBranchFinanceReviewRequests(
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<BranchFinanceReviewRequest[]> {
+    const store = MockDatabase.getInstance();
+    if (currentUserRole === UserRole.SUPER_ADMIN) {
+      return [...store.branchFinanceReviewRequests].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+    if (currentUserRole !== UserRole.BRANCH_ADMIN || !userBranchId) {
+      throw new Error("Akses ditolak: Hanya admin cabang atau Super Admin yang dapat melihat permintaan pengecekan.");
+    }
+    return store.branchFinanceReviewRequests
+      .filter((request) => request.branchId === userBranchId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createBranchFinanceReviewRequest(
+    input: CreateBranchFinanceReviewRequestInput,
+    submittedByName: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<BranchFinanceReviewRequest> {
+    if (currentUserRole !== UserRole.BRANCH_ADMIN || !userBranchId) {
+      throw new Error("Akses ditolak: Hanya admin cabang yang dapat mengajukan pengecekan.");
+    }
+    const description = input.description.trim();
+    if (description.length < 5 || description.length > 2000) {
+      throw new Error("Keterangan wajib diisi 5 sampai 2000 karakter.");
+    }
+    if (input.differenceAmount !== undefined && (!Number.isFinite(input.differenceAmount) || input.differenceAmount < 0)) {
+      throw new Error("Nominal selisih tidak valid.");
+    }
+    const now = AppClock.nowISO();
+    const request: BranchFinanceReviewRequest = {
+      id: `finance-review-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      branchId: userBranchId,
+      submittedByName: submittedByName.trim() || "Admin Cabang",
+      category: input.category,
+      transactionDate: input.transactionDate || null,
+      reference: input.reference?.trim() || null,
+      differenceAmount: input.differenceAmount ?? null,
+      description,
+      status: "PENDING",
+      ownerResponse: null,
+      reviewedByName: null,
+      createdAt: now,
+      updatedAt: now,
+      reviewedAt: null
+    };
+    const store = MockDatabase.getInstance();
+    store.branchFinanceReviewRequests.unshift(request);
+    store.saveToStorage();
+    return { ...request };
+  }
+
+  async updateBranchFinanceReviewRequest(
+    id: string,
+    status: Exclude<BranchFinanceReviewRequestStatus, "PENDING">,
+    ownerResponse: string,
+    reviewedByName: string,
+    currentUserRole?: UserRole
+  ): Promise<BranchFinanceReviewRequest> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat menindaklanjuti permintaan.");
+    }
+    const trimmedResponse = ownerResponse.trim();
+    if (trimmedResponse.length > 2000) {
+      throw new Error("Tanggapan maksimal 2000 karakter.");
+    }
+    const store = MockDatabase.getInstance();
+    const request = store.branchFinanceReviewRequests.find((item) => item.id === id);
+    if (!request) throw new Error("Permintaan pengecekan tidak ditemukan.");
+    const now = AppClock.nowISO();
+    Object.assign(request, {
+      status,
+      ownerResponse: trimmedResponse || null,
+      reviewedByName: reviewedByName.trim() || "Super Admin",
+      updatedAt: now,
+      reviewedAt: now
+    });
+    store.saveToStorage();
+    return { ...request };
   }
 
   async getTrialBalanceReport(

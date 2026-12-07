@@ -213,6 +213,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       items: [
         { name: "Rekapan Super Admin", path: "/super-admin/recaps", icon: ClipboardList },
         { name: "Laporan Keuangan", path: "/super-admin/accounting", icon: BookOpen },
+        { name: "Inbox Cek Selisih", path: "/super-admin/finance-review-requests", icon: FileText },
         { name: "Analisa Kunjungan", path: "/super-admin/analytics", icon: BarChart3 }
       ]
     },
@@ -286,8 +287,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
     {
       title: "LAPORAN",
       items: [
-        { name: "Laporan Keuangan", path: "/branch-admin/accounting", icon: BookOpen },
-        { name: "Insentif Saya", path: "/branch-admin/incentives", icon: DollarSign }
+        { name: "Insentif Saya", path: "/branch-admin/incentives", icon: DollarSign },
+        { name: "Ajukan Cek Selisih", path: "/branch-admin/finance-review-requests", icon: FileText }
       ]
     },
     {

@@ -1216,6 +1216,34 @@ export interface GeneralLedgerEntry {
   runningBalance?: number;
 }
 
+export type BranchFinanceReviewRequestCategory = "INVOICE" | "PAYMENT" | "EXPENSE" | "OTHER";
+export type BranchFinanceReviewRequestStatus = "PENDING" | "IN_REVIEW" | "RESOLVED";
+
+export interface BranchFinanceReviewRequest {
+  id: string;
+  branchId: string;
+  submittedByName: string;
+  category: BranchFinanceReviewRequestCategory;
+  transactionDate: string | null;
+  reference: string | null;
+  differenceAmount: number | null;
+  description: string;
+  status: BranchFinanceReviewRequestStatus;
+  ownerResponse: string | null;
+  reviewedByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+  reviewedAt: string | null;
+}
+
+export interface CreateBranchFinanceReviewRequestInput {
+  category: BranchFinanceReviewRequestCategory;
+  transactionDate?: string;
+  reference?: string;
+  differenceAmount?: number;
+  description: string;
+}
+
 // ==========================================
 // OVERTIME CORE (Phase HR-3)
 // ==========================================

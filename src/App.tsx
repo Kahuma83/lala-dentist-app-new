@@ -19,6 +19,7 @@ import { Expenses } from "./pages/Expenses";
 import { LabManagement } from "./pages/LabManagement";
 import { Configuration } from "./pages/Configuration";
 import { Accounting } from "./pages/Accounting";
+import { FinanceReviewRequests } from "./pages/FinanceReviewRequests";
 import { SuperAdminRecaps } from "./pages/SuperAdminRecaps";
 import { PatientAnalytics } from "./pages/PatientAnalytics";
 import { PatientPortalHome } from "./pages/PatientPortalHome";
@@ -210,6 +211,8 @@ const AppContent: React.FC = () => {
       view = <SuperAdminRecaps />;
     } else if (path === "/super-admin/accounting") {
       view = <Accounting />;
+    } else if (path === "/super-admin/finance-review-requests") {
+      view = <FinanceReviewRequests />;
     } else if (path === "/super-admin/analytics") {
       view = <PatientAnalytics />;
     } else if (path.startsWith("/super-admin/schedules")) {
@@ -233,6 +236,9 @@ const AppContent: React.FC = () => {
       return <UnauthorizedPage />;
     }
     if (path.startsWith("/branch-admin/schedules")) {
+      return <UnauthorizedPage />;
+    }
+    if (path === "/branch-admin/accounting") {
       return <UnauthorizedPage />;
     }
 
@@ -264,8 +270,8 @@ const AppContent: React.FC = () => {
       view = <Expenses />;
     } else if (path === "/branch-admin/lab") {
       view = <LabManagement />;
-    } else if (path === "/branch-admin/accounting") {
-      view = <Accounting />;
+    } else if (path === "/branch-admin/finance-review-requests") {
+      view = <FinanceReviewRequests />;
     } else if (path.startsWith("/branch-admin/hr")) {
       view = <HRManagement />;
     } else if (path.startsWith("/branch-admin/configuration")) {
