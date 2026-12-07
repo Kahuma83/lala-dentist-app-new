@@ -136,6 +136,9 @@ import {
   RecurringExpenseType,
   NormalBalance,
   GeneralLedgerEntry,
+  BranchFinanceReviewRequest,
+  BranchFinanceReviewRequestStatus,
+  CreateBranchFinanceReviewRequestInput,
   BalanceSheetReport,
   IncomeStatementReport,
   TrialBalanceReport
@@ -9941,19 +9944,13 @@ export class SupabaseAccountingRepository implements AccountingRepository {
     currentUserRole?: UserRole,
     userBranchId?: string | null
   ): Promise<IncomeStatementReport> {
-    if (
-      currentUserRole === UserRole.DOCTOR
-      || currentUserRole === UserRole.DOCTOR_ASSISTANT
-      || currentUserRole === UserRole.PATIENT
-    ) {
-      throw new Error("Akses ditolak: Hanya Administrator yang dapat melihat Laporan Keuangan");
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat melihat Laporan Laba Rugi");
     }
 
-    const effectiveBranchId = currentUserRole === UserRole.BRANCH_ADMIN
-      ? userBranchId || undefined
-      : query?.branchId && query.branchId !== "ALL"
-        ? query.branchId
-        : undefined;
+    const effectiveBranchId = query?.branchId && query.branchId !== "ALL"
+      ? query.branchId
+      : undefined;
     const entries = await this.getLedgerEntries(
       {
         branchId: effectiveBranchId,
@@ -10024,6 +10021,138 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       totalExpense,
       netIncome: totalRevenue - totalExpense,
       generatedAt: AppClock.nowISO()
+    };
+  }
+  async listBranchFinanceReviewRequests(
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<BranchFinanceReviewRequest[]> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN && currentUserRole !== UserRole.BRANCH_ADMIN) {
+      throw new Error("Akses ditolak: Hanya admin cabang atau Super Admin yang dapat melihat permintaan pengecekan.");
+    }
+    if (currentUserRole === UserRole.BRANCH_ADMIN && !userBranchId) {
+      throw new Error("Cabang admin tidak memiliki cabang yang ditetapkan.");
+    }
+    ensureSupabaseConnected();
+    let request = supabase
+      .from("branch_finance_review_requests")
+      .select("*")
+      .order("created_at", { ascending: false });
+    if (currentUserRole === UserRole.BRANCH_ADMIN) {
+      request = request.eq("branch_id", userBranchId);
+    }
+    const { data, error } = await request;
+    if (error) throw new Error(`Gagal memuat permintaan pengecekan selisih: ${error.message}`);
+    return (data || []).map((row: any) => ({
+      id: row.id,
+      branchId: row.branch_id,
+      submittedByName: row.submitted_by_name,
+      category: row.category,
+      transactionDate: row.transaction_date,
+      reference: row.reference,
+      differenceAmount: row.difference_amount === null ? null : Number(row.difference_amount),
+      description: row.description,
+      status: row.status,
+      ownerResponse: row.owner_response,
+      reviewedByName: row.reviewed_by_name,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      reviewedAt: row.reviewed_at
+    }));
+  }
+  async createBranchFinanceReviewRequest(
+    input: CreateBranchFinanceReviewRequestInput,
+    submittedByName: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<BranchFinanceReviewRequest> {
+    if (currentUserRole !== UserRole.BRANCH_ADMIN || !userBranchId) {
+      throw new Error("Akses ditolak: Hanya admin cabang yang dapat mengajukan pengecekan.");
+    }
+    const description = input.description.trim();
+    if (description.length < 5 || description.length > 2000) {
+      throw new Error("Keterangan wajib diisi 5 sampai 2000 karakter.");
+    }
+    if (input.differenceAmount !== undefined && (!Number.isFinite(input.differenceAmount) || input.differenceAmount < 0)) {
+      throw new Error("Nominal selisih tidak valid.");
+    }
+    ensureSupabaseConnected();
+    const { data, error } = await supabase
+      .from("branch_finance_review_requests")
+      .insert({
+        branch_id: userBranchId,
+        submitted_by_name: submittedByName.trim() || "Admin Cabang",
+        category: input.category,
+        transaction_date: input.transactionDate || null,
+        reference: input.reference?.trim() || null,
+        difference_amount: input.differenceAmount ?? null,
+        description
+      })
+      .select("*")
+      .single();
+    if (error) throw new Error(`Gagal mengirim permintaan pengecekan: ${error.message}`);
+    return {
+      id: data.id,
+      branchId: data.branch_id,
+      submittedByName: data.submitted_by_name,
+      category: data.category,
+      transactionDate: data.transaction_date,
+      reference: data.reference,
+      differenceAmount: data.difference_amount === null ? null : Number(data.difference_amount),
+      description: data.description,
+      status: data.status,
+      ownerResponse: data.owner_response,
+      reviewedByName: data.reviewed_by_name,
+      createdAt: data.created_at,
+      updatedAt: data.updated_at,
+      reviewedAt: data.reviewed_at
+    };
+  }
+  async updateBranchFinanceReviewRequest(
+    id: string,
+    status: Exclude<BranchFinanceReviewRequestStatus, "PENDING">,
+    ownerResponse: string,
+    reviewedByName: string,
+    currentUserRole?: UserRole
+  ): Promise<BranchFinanceReviewRequest> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat menindaklanjuti permintaan.");
+    }
+    const trimmedResponse = ownerResponse.trim();
+    if (trimmedResponse.length > 2000) {
+      throw new Error("Tanggapan maksimal 2000 karakter.");
+    }
+    ensureSupabaseConnected();
+    const now = AppClock.nowISO();
+    const { data, error } = await supabase
+      .from("branch_finance_review_requests")
+      .update({
+        status,
+        owner_response: trimmedResponse || null,
+        reviewed_by_name: reviewedByName.trim() || "Super Admin",
+        reviewed_at: now,
+        updated_at: now
+      })
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(`Gagal memperbarui permintaan pengecekan: ${error.message}`);
+    if (!data) throw new Error("Permintaan pengecekan tidak ditemukan atau tidak dapat diakses.");
+    return {
+      id: data.id,
+      branchId: data.branch_id,
+      submittedByName: data.submitted_by_name,
+      category: data.category,
+      transactionDate: data.transaction_date,
+      reference: data.reference,
+      differenceAmount: data.difference_amount === null ? null : Number(data.difference_amount),
+      description: data.description,
+      status: data.status,
+      ownerResponse: data.owner_response,
+      reviewedByName: data.reviewed_by_name,
+      createdAt: data.created_at,
+      updatedAt: data.updated_at,
+      reviewedAt: data.reviewed_at
     };
   }
   async getTrialBalanceReport(): Promise<TrialBalanceReport> {

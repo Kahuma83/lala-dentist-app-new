@@ -36,7 +36,7 @@ Menu di bawah adalah panduan untuk mengenali kegunaannya. Tidak semua menu tampi
 
 ### Admin Cabang — Web Admin
 
-Semua data dan transaksi Admin Cabang terbatas pada cabang yang menjadi tanggung jawabnya.
+Semua data dan transaksi Admin Cabang terbatas pada cabang yang menjadi tanggung jawabnya. Laporan Keuangan dan Riwayat Keuangan hanya tersedia untuk Super Admin; gunakan **Ajukan Cek Selisih** bila transaksi perlu diperiksa.
 
 | Kelompok/menu | Fungsinya |
 |---|---|
@@ -55,7 +55,7 @@ Semua data dan transaksi Admin Cabang terbatas pada cabang yang menjadi tanggung
 | **Inventori Stok → Stok Menipis** | Menemukan barang yang jumlahnya sudah mencapai atau berada di bawah batas minimum. |
 | **Konfirmasi Booking H-1** | Mencatat hasil menghubungi pasien sebelum jadwal, misalnya dikonfirmasi, perlu jadwal ulang, atau tidak merespons. |
 | **Kontrol & Perawatan Lanjutan** | Menindaklanjuti pasien yang perlu diingatkan untuk kontrol atau perawatan berikutnya. |
-| **Laporan Keuangan** | Meninjau ringkasan keuangan cabang sesuai periode dan pilihan laporan. |
+| **Ajukan Cek Selisih** | Mengirim jenis transaksi, tanggal atau nomor referensi, nominal perkiraan selisih, dan keterangan ke inbox Super Admin. Admin cabang dapat melihat status dan tanggapan atas permintaan cabangnya. |
 | **Profil Cabang** | Melihat atau mengubah informasi cabang sesuai hak yang diberikan. Periksa kembali sebelum menyimpan perubahan. |
 | **Data Pasien** | Mencari, mendaftarkan, dan memeriksa data pasien cabang. Pastikan pasien belum terdaftar sebelum membuat data baru. |
 
@@ -99,6 +99,7 @@ Super Admin memiliki menu operasional lintas cabang dan menu pengelolaan klinik.
 | **Payroll** | Menyiapkan dan memeriksa penggajian pegawai. Honor Dokter pengganti eksternal yang dibayar pada hari itu dicatat Admin Cabang melalui menu Pengeluaran. |
 | **Kompensasi Dokter** | Mengelola aturan dan perhitungan kompensasi Dokter sesuai kebijakan klinik. |
 | **Laporan Keuangan** | Meninjau pemasukan, pengeluaran, saldo, dan laporan sesuai cabang serta periode. |
+| **Inbox Cek Selisih** | Meninjau pengajuan admin cabang, memperbarui status pemeriksaan, dan mengirim tanggapan. |
 | **Analisa Kunjungan** | Meninjau ringkasan kunjungan pasien untuk membantu evaluasi operasional. |
 | **Identitas Dokumen** | Mengatur identitas klinik yang muncul pada dokumen seperti invoice atau kwitansi. |
 | **Data Pasien** | Mengelola dan mencari data pasien lintas cabang. Pastikan identitas sebelum membuat atau mengubah data. |
@@ -337,7 +338,8 @@ Super Admin memiliki menu lintas cabang. Sebelum menyimpan atau memproses transa
 
 ### Laporan dan pengawasan
 
-- Gunakan **Laporan Keuangan** untuk meninjau pemasukan, pengeluaran, dan saldo sesuai cabang serta periode yang dipilih.
+- **Laporan Keuangan** hanya tersedia untuk Super Admin. Admin Cabang dapat mengirim permintaan pemeriksaan melalui **Ajukan Cek Selisih** dan memantau status serta tanggapan untuk cabangnya.
+- Super Admin meninjau permintaan melalui **Inbox Cek Selisih**, lalu memperbarui status dan memberi tanggapan.
 - Gunakan **Analisa Kunjungan** untuk meninjau aktivitas kunjungan pasien.
 - Untuk salah catat atau transaksi yang perlu dibatalkan, ikuti proses koreksi resmi yang tersedia. Jangan menghapus jejak transaksi atau mencoba memperbaiki dengan transaksi tambahan tanpa pemeriksaan.
 

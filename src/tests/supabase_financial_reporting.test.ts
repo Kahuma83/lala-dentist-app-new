@@ -158,7 +158,7 @@ describe("Supabase financial reporting", () => {
   it("calculates P&L from posted revenue/expense lines and excludes balance-sheet accounts", async () => {
     const report = await repository.getIncomeStatementReport(
       { branchId: gebangBranchId },
-      UserRole.BRANCH_ADMIN,
+      UserRole.SUPER_ADMIN,
       gebangBranchId
     );
 
@@ -167,6 +167,46 @@ describe("Supabase financial reporting", () => {
     expect(report.totalExpense).toBe(0);
     expect(report.netIncome).toBe(1700000);
     expect(report.revenues).toHaveLength(1);
+  });
+
+  it("rejects income statement access for branch admins", async () => {
+    await expect(
+      repository.getIncomeStatementReport(
+        { branchId: gebangBranchId },
+        UserRole.BRANCH_ADMIN,
+        gebangBranchId
+      )
+    ).rejects.toThrow("Akses ditolak");
+  });
+
+  it("limits finance review requests to the branch assigned to branch admins", async () => {
+    await repository.listBranchFinanceReviewRequests(UserRole.BRANCH_ADMIN, gebangBranchId);
+
+    expect(mockSupabase.from).toHaveBeenCalledWith("branch_finance_review_requests");
+    const query = mockSupabase.from.mock.results[0].value;
+    expect(query.eq).toHaveBeenCalledWith("branch_id", gebangBranchId);
+  });
+
+  it("rejects finance review request access or changes for unrelated roles", async () => {
+    await expect(repository.listBranchFinanceReviewRequests(UserRole.DOCTOR, null))
+      .rejects.toThrow("Akses ditolak");
+    await expect(
+      repository.createBranchFinanceReviewRequest(
+        { category: "OTHER", description: "Mohon pemeriksaan." },
+        "Owner",
+        UserRole.SUPER_ADMIN,
+        gebangBranchId
+      )
+    ).rejects.toThrow("Akses ditolak");
+    await expect(
+      repository.updateBranchFinanceReviewRequest(
+        "request-1",
+        "RESOLVED",
+        "Sudah diperiksa.",
+        "Admin",
+        UserRole.BRANCH_ADMIN
+      )
+    ).rejects.toThrow("Akses ditolak");
   });
 
   it("calculates account balances from the matching account's ledger movements", async () => {

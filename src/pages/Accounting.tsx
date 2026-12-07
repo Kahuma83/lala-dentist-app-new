@@ -1036,18 +1036,20 @@ export const Accounting: React.FC = () => {
           <span>{isSuper ? "Buku Besar (General Ledger)" : "Riwayat Keuangan"}</span>
         </button>
 
-        <button
-          id="tab-profit-loss"
-          onClick={() => setActiveTab("profit_loss")}
-          className={`pb-3 font-semibold text-sm transition-colors relative flex items-center gap-2 ${
-            activeTab === "profit_loss"
-              ? "text-emerald-600 border-b-2 border-emerald-600"
-              : "text-slate-500 hover:text-slate-800"
-          }`}
-        >
-          <TrendingUp className="w-4 h-4" />
-          <span>Laba Rugi</span>
-        </button>
+        {isSuper && (
+          <button
+            id="tab-profit-loss"
+            onClick={() => setActiveTab("profit_loss")}
+            className={`pb-3 font-semibold text-sm transition-colors relative flex items-center gap-2 ${
+              activeTab === "profit_loss"
+                ? "text-emerald-600 border-b-2 border-emerald-600"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <TrendingUp className="w-4 h-4" />
+            <span>Laba Rugi</span>
+          </button>
+        )}
       </div>
 
       {/* TAB 1: JURNAL UMUM */}
