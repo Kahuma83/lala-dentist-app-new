@@ -28,6 +28,8 @@ Sebelum deploy penetapan PIC untuk tindakan dokter eksternal, cadangkan database
 
 Sebelum deploy koreksi order laboratorium yang terlambat, cadangkan database dan terapkan `supabase/manual-migrations/20270318000000_super_admin_late_lab_order_correction.sql` melalui SQL Editor. Migration mempertahankan syarat permintaan Dokter untuk order biasa dan hanya mengizinkan tindakan selesai melalui RPC Super Admin dengan audit yang cocok. Jangan deploy UI koreksi sebelum migration berhasil dijalankan dan diverifikasi.
 
+Untuk membuat order lab susulan pada tindakan selesai yang belum pernah dibuatkan order, terapkan `supabase/manual-migrations/20270320000000_super_admin_pending_late_lab_order.sql` setelah migration koreksi order lab terlambat. Migration ini membuat order berstatus `ORDERED` tanpa hasil, tanggal penerimaan, atau nota; status dan tanggal klinis tindakan tidak diubah. Audit akan mencatat tanggal hasil ketika order kemudian ditandai diterima. Cadangkan database dan jalankan melalui SQL Editor; jangan deploy UI sebelum migration berhasil dijalankan dan diverifikasi.
+
 Sebelum deploy koreksi dokter pengganti pada cuti dokter yang sudah disetujui, cadangkan database dan terapkan `supabase/manual-migrations/20270319000000_correct_approved_doctor_external_replacement.sql` melalui SQL Editor. Koreksi hanya berlaku pada cabang di pengajuan, mempertahankan status cuti, dan menyimpan audit alasan, aktor, jadwal, serta dokter eksternal. Jangan gunakan `supabase db push` untuk migration manual ini.
 
 Laporan uang keriting Owner mencakup semua cabang. Admin Cabang hanya dapat melihat dan mencatat saldo awal, setoran, serta pengeluaran untuk cabang yang menjadi kewenangannya; akses ini tetap divalidasi oleh fungsi database.

@@ -761,6 +761,7 @@ export interface LabOrder {
   invoiceAmount?: number | null;
   lateCorrectionReason?: string | null;
   lateCorrectionBy?: string | null;
+  lateCorrectionType?: "PENDING_ORDER" | "RESULT_RECEIVED" | null;
   createdAt: string;
   updatedAt: string;
 }
