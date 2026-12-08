@@ -770,7 +770,7 @@ export const LabManagement: React.FC = () => {
               <th className="px-4 py-3">Laboratorium</th>
               <th className="px-4 py-3">Proses</th>
               <th className="px-4 py-3">Nota / Biaya</th>
-              <th className="px-4 py-3">Saldo Pasien</th>
+              <th className="px-4 py-3">Sisa Tagihan Pasien</th>
               <th className="px-4 py-3">Sisa Tagihan Lab</th>
               <th className="px-4 py-3">Waktu</th>
             </tr>
