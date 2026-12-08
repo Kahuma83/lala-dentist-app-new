@@ -32,6 +32,8 @@ import {
   JournalFilter,
   CorrectPostedExpenseInput,
   CorrectPostedExpenseResult,
+  LateLabInvoiceJournalRedatePreview,
+  LateLabInvoiceJournalRedateResult,
   LedgerQuery,
   AccountBalanceResult,
   DuplicateCheckResult,
@@ -7929,6 +7931,20 @@ export class MockAccountingRepository implements AccountingRepository {
     (db.journals || []).push(reversal);
     db.saveToStorage();
     return JSON.parse(JSON.stringify(reversal));
+  }
+
+  async previewLateLabInvoiceJournalRedate(
+    _journalId: string
+  ): Promise<LateLabInvoiceJournalRedatePreview> {
+    throw new Error("Koreksi tanggal jurnal invoice lab hanya tersedia pada database produksi.");
+  }
+
+  async redateLateLabInvoiceJournal(
+    _journalId: string,
+    _expectedInvoiceDate: string,
+    _reason: string
+  ): Promise<LateLabInvoiceJournalRedateResult> {
+    throw new Error("Koreksi tanggal jurnal invoice lab hanya tersedia pada database produksi.");
   }
 
   async correctPostedExpense(

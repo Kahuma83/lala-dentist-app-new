@@ -42,6 +42,8 @@ import {
   CreateJournalInput,
   CorrectPostedExpenseInput,
   CorrectPostedExpenseResult,
+  LateLabInvoiceJournalRedatePreview,
+  LateLabInvoiceJournalRedateResult,
   AttendanceFilter,
   CheckInInput,
   CheckOutInput,
@@ -9613,6 +9615,116 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       throw new Error("Jurnal pembalik berhasil dibuat, tetapi detailnya belum dapat dimuat. Muat ulang jurnal sebelum mencoba lagi.");
     }
     return reversal;
+  }
+  async previewLateLabInvoiceJournalRedate(
+    journalId: string
+  ): Promise<LateLabInvoiceJournalRedatePreview> {
+    ensureSupabaseConnected();
+    const { data, error } = await supabase.rpc("preview_late_lab_invoice_adjustment_redate", {
+      p_journal_id: journalId
+    });
+    if (error) {
+      if (error.code === "PGRST202") {
+        throw new Error(
+          "Preview koreksi tanggal jurnal lab belum tersedia di server. Terapkan migration 20270322000000_late_lab_invoice_journal_redating.sql, lalu muat ulang halaman."
+        );
+      }
+      throw new Error(`Gagal memuat preview koreksi tanggal jurnal lab: ${error.message}`);
+    }
+
+    const raw = Array.isArray(data) ? data[0] : data;
+    if (!raw || typeof raw !== "object") {
+      throw new Error("Server tidak mengembalikan preview koreksi tanggal jurnal yang valid.");
+    }
+    const result = raw as Record<string, unknown>;
+    if (
+      typeof result.journal_id !== "string"
+      || typeof result.journal_number !== "string"
+      || typeof result.current_date !== "string"
+      || typeof result.invoice_id !== "string"
+      || typeof result.invoice_number !== "string"
+      || typeof result.invoice_date !== "string"
+      || typeof result.branch_id !== "string"
+      || typeof result.amount !== "number"
+      || !Array.isArray(result.lines)
+    ) {
+      throw new Error("Server mengembalikan preview koreksi tanggal dengan format yang tidak valid.");
+    }
+
+    const lines = result.lines.map((value) => {
+      if (!value || typeof value !== "object") {
+        throw new Error("Server mengembalikan baris akun preview yang tidak valid.");
+      }
+      const line = value as Record<string, unknown>;
+      if (
+        typeof line.account_code !== "string"
+        || typeof line.account_name !== "string"
+        || typeof line.debit !== "number"
+        || typeof line.credit !== "number"
+      ) {
+        throw new Error("Server mengembalikan baris akun preview dengan format yang tidak valid.");
+      }
+      return {
+        accountCode: line.account_code,
+        accountName: line.account_name,
+        debit: line.debit,
+        credit: line.credit
+      };
+    });
+
+    return {
+      canRedate: result.can_redate === true,
+      message: typeof result.message === "string" ? result.message : null,
+      journalId: result.journal_id,
+      journalNumber: result.journal_number,
+      currentDate: result.current_date,
+      invoiceId: result.invoice_id,
+      invoiceNumber: result.invoice_number,
+      invoiceDate: result.invoice_date,
+      branchId: result.branch_id,
+      amount: result.amount,
+      lines
+    };
+  }
+  async redateLateLabInvoiceJournal(
+    journalId: string,
+    expectedInvoiceDate: string,
+    reason: string
+  ): Promise<LateLabInvoiceJournalRedateResult> {
+    ensureSupabaseConnected();
+    const { data, error } = await supabase.rpc("redate_late_lab_invoice_adjustment", {
+      p_journal_id: journalId,
+      p_expected_invoice_date: expectedInvoiceDate,
+      p_reason: reason.trim()
+    });
+    if (error) {
+      if (error.code === "PGRST202") {
+        throw new Error(
+          "Koreksi tanggal jurnal lab belum tersedia di server. Terapkan migration 20270322000000_late_lab_invoice_journal_redating.sql, lalu muat ulang halaman."
+        );
+      }
+      throw new Error(`Gagal mengoreksi tanggal jurnal lab: ${error.message}`);
+    }
+
+    const raw = Array.isArray(data) ? data[0] : data;
+    if (!raw || typeof raw !== "object") {
+      throw new Error("Server tidak mengembalikan hasil koreksi tanggal jurnal yang valid.");
+    }
+    const result = raw as Record<string, unknown>;
+    if (
+      typeof result.reversal_journal_id !== "string"
+      || typeof result.replacement_journal_id !== "string"
+    ) {
+      throw new Error("Server tidak mengembalikan jurnal pembalik dan pengganti yang valid.");
+    }
+    const [reversal, replacement] = await Promise.all([
+      this.getJournalById(result.reversal_journal_id),
+      this.getJournalById(result.replacement_journal_id)
+    ]);
+    if (!reversal || !replacement) {
+      throw new Error("Koreksi tanggal berhasil diposting, tetapi detail jurnal belum termuat. Muat ulang jurnal sebelum mencoba lagi.");
+    }
+    return { reversal, replacement };
   }
   async correctPostedExpense(
     input: CorrectPostedExpenseInput,
