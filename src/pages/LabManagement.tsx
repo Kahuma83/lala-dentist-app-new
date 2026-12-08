@@ -790,6 +790,16 @@ export const LabManagement: React.FC = () => {
               const remainingLab = order.invoiceAmount == null ? null : Math.max(0, order.invoiceAmount - totals.posted);
               const pendingPayments = paymentsForOrder(order.id).filter((payment) => payment.status === "PENDING");
               const branchName = branches.find((branch) => branch.id === order.branchId)?.name || order.branchId;
+              const canCorrectPatientInvoice = Boolean(
+                currentUser?.role === UserRole.SUPER_ADMIN
+                && order.lateCorrectionReason
+                && !order.patientInvoicePriceAdjustedAt
+                && order.status !== "CANCELLED"
+                && (
+                  order.lateCorrectionType === "PENDING_ORDER"
+                  || (order.status === "RECEIVED" && order.receivedAt)
+                )
+              );
               return (
                 <tr key={order.id} className="align-top hover:bg-slate-50/70">
                   <td className="px-4 py-3">
@@ -829,12 +839,7 @@ export const LabManagement: React.FC = () => {
                         <p className="font-semibold text-slate-800">{rupiah(order.invoiceAmount)}</p>
                         <p className="mt-1 text-[10px] text-slate-500">{order.invoiceNumber} · {order.invoiceDate}</p>
                         <p className="mt-1 text-[10px] text-emerald-700">Nota diterima</p>
-                        {currentUser?.role === UserRole.SUPER_ADMIN
-                          && order.lateCorrectionReason
-                          && order.lateCorrectionType !== "PENDING_ORDER"
-                          && order.status === "RECEIVED"
-                          && order.receivedAt
-                          && !order.patientInvoicePriceAdjustedAt && (
+                        {canCorrectPatientInvoice && (
                             <button
                               type="button"
                               disabled={isSubmitting}
@@ -860,8 +865,38 @@ export const LabManagement: React.FC = () => {
                           </button>
                         )}
                       </>
-                    ) : order.lateCorrectionType === "PENDING_ORDER" && order.status !== "RECEIVED" ? (
-                      <span className="text-slate-400">Nota dicatat setelah hasil diterima</span>
+                    ) : order.lateCorrectionType === "PENDING_ORDER" ? (
+                      <>
+                        {order.status === "CANCELLED" ? (
+                          <span className="text-slate-400">Order laboratorium dibatalkan</span>
+                        ) : order.status === "RECEIVED" ? (
+                          <button
+                            type="button"
+                            onClick={() => openInvoiceForm(order)}
+                            className="inline-flex items-center gap-1 font-semibold text-amber-700 hover:text-amber-900"
+                          >
+                            <ReceiptText className="h-3.5 w-3.5" />
+                            Catat nota lab
+                          </button>
+                        ) : (
+                          <span className="text-slate-400">Nota dicatat setelah hasil diterima</span>
+                        )}
+                        {canCorrectPatientInvoice && (
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => openInvoicePriceCorrection(order)}
+                            className="mt-2 block text-[10px] font-semibold text-rose-700 underline disabled:opacity-50"
+                          >
+                            Koreksi harga invoice pasien
+                          </button>
+                        )}
+                        {order.patientInvoicePriceAdjustedAt && order.patientInvoiceNewTreatmentPrice != null && (
+                          <p className="mt-1 text-[10px] text-rose-700">
+                            Harga tindakan dikoreksi: {rupiah(order.patientInvoiceNewTreatmentPrice)}
+                          </p>
+                        )}
+                      </>
                     ) : (
                       <button
                         type="button"
@@ -1053,7 +1088,7 @@ export const LabManagement: React.FC = () => {
               <button type="button" onClick={() => setInvoicePriceOrder(null)} className="text-slate-500">Tutup</button>
             </div>
             <p className="rounded-lg bg-amber-50 p-3 text-[11px] leading-5 text-amber-900">
-              Koreksi hanya mengubah harga tindakan pada invoice pasien. Riwayat pembayaran tetap, lalu status dan sisa tagihan dihitung ulang. Gunakan harga sesuai keputusan klinik dan simpan bukti alasannya.
+              Koreksi hanya mengubah harga tindakan pada invoice pasien. Riwayat pembayaran tetap, lalu status dan sisa tagihan dihitung ulang. Status order dan biaya laboratorium tidak berubah. Gunakan harga sesuai keputusan klinik dan simpan bukti alasannya.
             </p>
             <label className="block text-xs font-semibold text-slate-700">
               Harga tindakan baru (Rp)

@@ -313,6 +313,108 @@ describe("Lab deployment safety", () => {
     )).rejects.toThrow("sudah pernah dicatat");
   });
 
+  it("corrects patient price on a pending lab order without changing lab status or cost", async () => {
+    const visit = await new MockVisitRepository().createVisit({
+      patientId: "patient-1",
+      branchId: "branch-gebang",
+      visitType: VisitType.WALK_IN,
+      bookingId: null,
+      doctorId: "doc-syafira"
+    });
+    const treatment = await new MockTreatmentRepository().createTreatmentJob({
+      visitId: visit.id,
+      serviceId: "service-gipal-insertion",
+      doctorId: "doc-syafira",
+      priceSnapshot: 600_000
+    }, UserRole.DOCTOR, visit.branchId, "doc-syafira");
+    const db = MockDatabase.getInstance();
+    const storedTreatment = db.treatmentJobs.find((item) => item.id === treatment.id)!;
+    storedTreatment.status = TreatmentJobStatus.SELESAI;
+    storedTreatment.completedAt = AppClock.nowISO();
+    const invoice = {
+      id: "invoice-pending-lab-price",
+      invoiceNumber: "INV-PENDING-LAB-PRICE",
+      visitId: visit.id,
+      patientId: visit.patientId,
+      branchId: visit.branchId,
+      totalAmount: 600_000,
+      discountAmount: 0,
+      taxAmount: 0,
+      netAmount: 600_000,
+      paidAmount: 600_000,
+      outstandingAmount: 0,
+      status: InvoiceStatus.PAID,
+      createdAt: AppClock.nowISO(),
+      updatedAt: AppClock.nowISO()
+    };
+    const invoiceItem = {
+      id: "invoice-item-pending-lab-price",
+      invoiceId: invoice.id,
+      treatmentJobId: treatment.id,
+      descriptionSnapshot: "Gigi tiruan",
+      unitPriceSnapshot: 600_000,
+      quantity: 1,
+      amount: 600_000,
+      createdAt: AppClock.nowISO()
+    };
+    db.invoices.push(invoice);
+    db.invoiceItems.push(invoiceItem);
+    db.payments.push({
+      id: "payment-pending-lab-price",
+      invoiceId: invoice.id,
+      branchId: visit.branchId,
+      amount: 600_000,
+      paymentMethod: PaymentMethod.CASH,
+      transactionDateTime: AppClock.nowISO(),
+      staffId: "staff-adm-gebang",
+      status: "SUCCESS",
+      createdAt: AppClock.nowISO(),
+      updatedAt: AppClock.nowISO()
+    });
+    db.accruals.push({
+      id: "accrual-pending-lab-price-assistant",
+      staffId: "staff-assistant-late-price",
+      branchId: visit.branchId,
+      ruleIdSnapshot: "assistant-late-price",
+      ruleTypeSnapshot: "PERCENTAGE",
+      valueSnapshot: 5,
+      baseAmountSnapshot: 600_000,
+      amount: 30_000,
+      sourceId: treatment.id,
+      accruedAt: AppClock.nowISO()
+    });
+    const labRepo = new MockLabRepository();
+    const order = await labRepo.createPendingLateLabOrder({
+      treatmentJobId: treatment.id,
+      labName: "Laboratorium Gigi",
+      expectedAt: "2027-03-20",
+      reason: "Order susulan menunggu hasil"
+    });
+    const storedOrder = db.labOrders.find((item) => item.id === order.id)!;
+
+    const result = await labRepo.adjustLateLabOrderInvoice(
+      order.id,
+      1_200_000,
+      "Harga tindakan disepakati klinik"
+    );
+
+    expect(result).toMatchObject({
+      status: InvoiceStatus.PARTIALLY_PAID,
+      paidAmount: 600_000,
+      outstandingAmount: 600_000
+    });
+    expect(invoiceItem.amount).toBe(1_200_000);
+    expect(invoice.paidAmount).toBe(600_000);
+    expect(db.payments.filter((payment) => payment.invoiceId === invoice.id)).toHaveLength(1);
+    expect(db.accruals.some((accrual) => accrual.sourceId === treatment.id)).toBe(false);
+    expect(storedOrder.status).toBe("ORDERED");
+    expect(storedOrder.lateCorrectionType).toBe("PENDING_ORDER");
+    expect(storedOrder.receivedAt).toBeUndefined();
+    expect(storedOrder.invoiceReceivedAt).toBeUndefined();
+    expect(storedOrder.invoiceAmount).toBeUndefined();
+    expect(storedOrder.patientInvoiceNewTreatmentPrice).toBe(1_200_000);
+  });
+
   it("creates a pending late lab order without claiming the result or invoice is received", async () => {
     const visit = await new MockVisitRepository().createVisit({
       patientId: "patient-1",
@@ -370,11 +472,6 @@ describe("Lab deployment safety", () => {
       invoiceAmount: 300000
     });
     expect(invoiced.invoiceAmount).toBe(300000);
-    await expect(labRepo.adjustLateLabOrderInvoice(
-      order.id,
-      1200000,
-      "Tidak berlaku untuk order susulan"
-    )).rejects.toThrow("hasil diterima");
   });
 
   it("blocks lab payment journals from generic expense corrections", async () => {

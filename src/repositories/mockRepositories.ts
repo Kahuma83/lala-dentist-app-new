@@ -10646,11 +10646,13 @@ export class MockLabRepository implements LabRepository {
     if (
       !order
       || !order.lateCorrectionReason
-      || order.status !== "RECEIVED"
-      || !order.receivedAt
-      || order.lateCorrectionType === "PENDING_ORDER"
+      || order.status === "CANCELLED"
+      || (
+        order.lateCorrectionType !== "PENDING_ORDER"
+        && (order.status !== "RECEIVED" || !order.receivedAt)
+      )
     ) {
-      throw new Error("Koreksi harga hanya tersedia untuk order lab hasil diterima yang dibuat melalui koreksi terlambat.");
+      throw new Error("Koreksi harga hanya tersedia untuk koreksi lab terlambat yang belum dibatalkan.");
     }
     return this.correctMockInvoicePrice(order, newTreatmentPrice, reason);
   }

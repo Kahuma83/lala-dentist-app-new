@@ -12,6 +12,16 @@ const correctionRpc = migration.match(
 const createAndCorrectRpc = migration.match(
   /CREATE OR REPLACE FUNCTION public\.record_late_lab_order_with_invoice_price_correction\([\s\S]*?\$\$;/
 )?.[0] || "";
+const pendingPriceMigration = readFileSync(
+  resolve(process.cwd(), "supabase/manual-migrations/20270321000000_pending_late_lab_patient_invoice_price_correction.sql"),
+  "utf8"
+);
+const pendingPriceRpc = pendingPriceMigration.match(
+  /CREATE OR REPLACE FUNCTION public\.apply_late_lab_invoice_price_correction\([\s\S]*?\$\$;/
+)?.[0] || "";
+const labOrderPriceUpdate = pendingPriceRpc.match(
+  /UPDATE public\.lab_orders[\s\S]*?RETURNING \* INTO v_order;/
+)?.[0] || "";
 
 describe("late lab invoice price correction migration", () => {
   it("limits correction to received late-result orders, excluding pending late orders", () => {
@@ -39,5 +49,14 @@ describe("late lab invoice price correction migration", () => {
     expect(createAndCorrectRpc).toContain("public.record_late_lab_order_for_completed_treatment");
     expect(createAndCorrectRpc).toContain("public.apply_late_lab_invoice_price_correction");
     expect(createAndCorrectRpc).toContain("p_price_correction_reason");
+  });
+
+  it("allows patient-price correction for pending orders without changing lab status or cost", () => {
+    expect(pendingPriceRpc).toContain("NOT IN ('RESULT_RECEIVED', 'PENDING_ORDER')");
+    expect(pendingPriceRpc).toContain("v_order.status = 'CANCELLED'");
+    expect(pendingPriceRpc).toContain("v_audit.correction_type IS DISTINCT FROM");
+    expect(labOrderPriceUpdate).toContain("patient_invoice_new_treatment_price = p_new_treatment_price");
+    expect(labOrderPriceUpdate).not.toMatch(/\bstatus\s*=/i);
+    expect(labOrderPriceUpdate).not.toContain("invoice_amount =");
   });
 });
