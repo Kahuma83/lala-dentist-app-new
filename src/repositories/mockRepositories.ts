@@ -10388,6 +10388,136 @@ export class MockBackupRepository implements BackupRepository {
 }
 
 export class MockLabRepository implements LabRepository {
+  private correctMockInvoicePrice(
+    order: LabOrder,
+    newTreatmentPrice: number,
+    reason: string
+  ): {
+    invoiceId: string;
+    invoiceNumber: string;
+    previousTreatmentPrice: number;
+    newTreatmentPrice: number;
+    paidAmount: number;
+    outstandingAmount: number;
+    status: InvoiceStatus;
+    idempotent: boolean;
+  } {
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 5 || normalizedReason.length > 500) {
+      throw new Error("Alasan koreksi harga wajib diisi 5 sampai 500 karakter.");
+    }
+    if (!Number.isSafeInteger(newTreatmentPrice) || newTreatmentPrice <= 0) {
+      throw new Error("Harga baru tindakan harus berupa Rupiah bulat lebih besar dari nol.");
+    }
+    if (order.patientInvoicePriceAdjustedAt) {
+      if (order.patientInvoiceNewTreatmentPrice !== newTreatmentPrice) {
+        throw new Error("Koreksi harga invoice untuk order lab ini sudah pernah dicatat.");
+      }
+      const invoice = db.invoices.find((item) =>
+        db.invoiceItems.some((line) => line.invoiceId === item.id && line.treatmentJobId === order.treatmentJobId)
+      );
+      if (!invoice) throw new Error("Invoice tindakan tidak ditemukan.");
+      if (!invoice.invoiceNumber) throw new Error("Nomor invoice tindakan tidak tersedia.");
+      return {
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        previousTreatmentPrice: newTreatmentPrice,
+        newTreatmentPrice,
+        paidAmount: invoice.paidAmount,
+        outstandingAmount: invoice.outstandingAmount,
+        status: invoice.status,
+        idempotent: true
+      };
+    }
+
+    const linkedItems = db.invoiceItems.filter((line) => line.treatmentJobId === order.treatmentJobId);
+    if (linkedItems.length !== 1) {
+      throw new Error("Koreksi harga otomatis hanya dapat dilakukan jika tindakan tertaut tepat ke satu item invoice.");
+    }
+    const item = linkedItems[0];
+    if (item.quantity !== 1) {
+      throw new Error("Koreksi harga otomatis hanya dapat dilakukan untuk item tindakan dengan kuantitas satu.");
+    }
+    const invoice = db.invoices.find((entry) => entry.id === item.invoiceId);
+    if (!invoice) throw new Error("Invoice tindakan tidak ditemukan.");
+    if (!invoice.invoiceNumber) throw new Error("Nomor invoice tindakan tidak tersedia.");
+    if (
+      invoice.status !== InvoiceStatus.OPEN
+      && invoice.status !== InvoiceStatus.PAID
+      && invoice.status !== InvoiceStatus.PARTIALLY_PAID
+    ) {
+      throw new Error("Koreksi harga hanya tersedia untuk invoice aktif yang belum dibatalkan.");
+    }
+
+    const previousTreatmentPrice = item.amount;
+    const invoiceItems = db.invoiceItems.filter((line) => line.invoiceId === invoice.id);
+    const invoiceItemTotal = invoiceItems.reduce((sum, line) => sum + line.amount, 0);
+    const expectedNetAmount = Math.max(0, invoice.totalAmount - invoice.discountAmount + invoice.taxAmount);
+    const expectedStatus = invoice.netAmount === invoice.paidAmount
+      ? InvoiceStatus.PAID
+      : invoice.paidAmount > 0
+        ? InvoiceStatus.PARTIALLY_PAID
+        : InvoiceStatus.OPEN;
+    const successfulPayments = db.payments
+      .filter((payment) => payment.invoiceId === invoice.id && payment.status === "SUCCESS")
+      .reduce((sum, payment) => sum + payment.amount, 0);
+    if (
+      invoice.totalAmount !== invoiceItemTotal
+      || invoice.netAmount !== expectedNetAmount
+      || invoice.outstandingAmount !== invoice.netAmount - invoice.paidAmount
+      || invoice.status !== expectedStatus
+      || successfulPayments !== invoice.paidAmount
+    ) {
+      throw new Error("Data item, saldo, status, atau pembayaran invoice tidak konsisten; koreksi dibatalkan.");
+    }
+
+    const totalAmount = invoiceItemTotal - item.amount + newTreatmentPrice;
+    const netAmount = Math.max(0, totalAmount - invoice.discountAmount + invoice.taxAmount);
+    if (netAmount < invoice.paidAmount) {
+      throw new Error("Harga baru membuat pembayaran melebihi tagihan. Proses pengembalian dana harus diselesaikan terpisah.");
+    }
+
+    if (newTreatmentPrice !== previousTreatmentPrice) {
+      const affectedAccruals = db.accruals.filter((accrual) => accrual.sourceId === order.treatmentJobId);
+      const affectedAccrualIds = new Set(affectedAccruals.map((accrual) => accrual.id));
+      if (db.payrollItems.some((item) => item.sourceId && affectedAccrualIds.has(item.sourceId))) {
+        throw new Error("Akrual kompensasi tindakan sudah terhubung ke payroll. Koreksi harga dihentikan agar riwayat finansial tidak berubah.");
+      }
+      if (db.journals.some((journal) =>
+        journal.sourceType === JournalSourceType.COMPENSATION && affectedAccrualIds.has(journal.sourceId)
+      )) {
+        throw new Error("Akrual kompensasi tindakan sudah terhubung ke jurnal. Koreksi harga dihentikan agar riwayat finansial tidak berubah.");
+      }
+      db.accruals = db.accruals.filter((accrual) => !affectedAccrualIds.has(accrual.id));
+    }
+
+    item.unitPriceSnapshot = newTreatmentPrice;
+    item.amount = newTreatmentPrice;
+    invoice.totalAmount = totalAmount;
+    invoice.netAmount = netAmount;
+    invoice.outstandingAmount = netAmount - invoice.paidAmount;
+    invoice.status = netAmount === invoice.paidAmount
+      ? InvoiceStatus.PAID
+      : invoice.paidAmount > 0
+        ? InvoiceStatus.PARTIALLY_PAID
+        : InvoiceStatus.OPEN;
+    invoice.updatedAt = AppClock.nowISO();
+    order.patientInvoicePriceAdjustedAt = invoice.updatedAt;
+    order.patientInvoiceNewTreatmentPrice = newTreatmentPrice;
+    order.updatedAt = invoice.updatedAt;
+
+    return {
+      invoiceId: invoice.id,
+      invoiceNumber: invoice.invoiceNumber,
+      previousTreatmentPrice,
+      newTreatmentPrice,
+      paidAmount: invoice.paidAmount,
+      outstandingAmount: invoice.outstandingAmount,
+      status: invoice.status,
+      idempotent: false
+    };
+  }
+
   async getLabOrders(branchId?: string | null): Promise<LabOrder[]> {
     return db.labOrders
       .filter((order) => !branchId || order.branchId === branchId)
@@ -10442,6 +10572,8 @@ export class MockLabRepository implements LabRepository {
     invoiceDate: string;
     invoiceAmount: number;
     reason: string;
+    patientTreatmentPrice?: number;
+    priceCorrectionReason?: string;
   }): Promise<LabOrder> {
     const treatment = db.treatmentJobs.find((item) => item.id === data.treatmentJobId);
     const service = treatment && db.services.find((item) => item.id === treatment.serviceId);
@@ -10460,6 +10592,18 @@ export class MockLabRepository implements LabRepository {
     if (data.reason.trim().length < 5 || data.reason.trim().length > 500) {
       throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
     }
+    if (data.patientTreatmentPrice !== undefined && (
+      !Number.isSafeInteger(data.patientTreatmentPrice)
+      || data.patientTreatmentPrice <= 0
+      || !data.priceCorrectionReason
+      || data.priceCorrectionReason.trim().length < 5
+      || data.priceCorrectionReason.trim().length > 500
+    )) {
+      throw new Error("Harga tindakan baru dan alasan koreksinya wajib valid.");
+    }
+    if (data.patientTreatmentPrice === undefined && data.priceCorrectionReason?.trim()) {
+      throw new Error("Alasan koreksi harga tidak dapat dikirim tanpa harga baru.");
+    }
     const receivedAt = new Date(`${data.receivedDate}T00:00:00.000Z`).toISOString();
     const now = AppClock.nowISO();
     const order: LabOrder = {
@@ -10477,8 +10621,38 @@ export class MockLabRepository implements LabRepository {
       createdAt: now,
       updatedAt: now
     };
+    if (data.patientTreatmentPrice !== undefined) {
+      this.correctMockInvoicePrice(order, data.patientTreatmentPrice, data.priceCorrectionReason || "");
+    }
     db.labOrders = [order, ...db.labOrders];
     return { ...order };
+  }
+
+  async adjustLateLabOrderInvoice(
+    labOrderId: string,
+    newTreatmentPrice: number,
+    reason: string
+  ): Promise<{
+    invoiceId: string;
+    invoiceNumber: string;
+    previousTreatmentPrice: number;
+    newTreatmentPrice: number;
+    paidAmount: number;
+    outstandingAmount: number;
+    status: InvoiceStatus;
+    idempotent: boolean;
+  }> {
+    const order = db.labOrders.find((item) => item.id === labOrderId);
+    if (
+      !order
+      || !order.lateCorrectionReason
+      || order.status !== "RECEIVED"
+      || !order.receivedAt
+      || order.lateCorrectionType === "PENDING_ORDER"
+    ) {
+      throw new Error("Koreksi harga hanya tersedia untuk order lab hasil diterima yang dibuat melalui koreksi terlambat.");
+    }
+    return this.correctMockInvoicePrice(order, newTreatmentPrice, reason);
   }
 
   async createPendingLateLabOrder(data: {
