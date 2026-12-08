@@ -93,6 +93,12 @@ export const LabManagement: React.FC = () => {
   const [lateInvoiceAmount, setLateInvoiceAmount] = useState(0);
   const [lateCorrectionReason, setLateCorrectionReason] = useState("");
 
+  const [isPendingLateOrderModalOpen, setIsPendingLateOrderModalOpen] = useState(false);
+  const [pendingLateTreatmentId, setPendingLateTreatmentId] = useState("");
+  const [pendingLateLabName, setPendingLateLabName] = useState("");
+  const [pendingLateExpectedAt, setPendingLateExpectedAt] = useState("");
+  const [pendingLateReason, setPendingLateReason] = useState("");
+
   const [invoiceOrder, setInvoiceOrder] = useState<LabOrder | null>(null);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
@@ -327,6 +333,48 @@ export const LabManagement: React.FC = () => {
     }
   };
 
+  const openPendingLateOrder = () => {
+    setActionError(null);
+    setSuccessMessage(null);
+    setPendingLateTreatmentId(lateCorrectionTreatments[0]?.id || "");
+    setPendingLateLabName("");
+    setPendingLateExpectedAt("");
+    setPendingLateReason("");
+    setIsPendingLateOrderModalOpen(true);
+  };
+
+  const handleCreatePendingLateOrder = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const treatment = treatmentById.get(pendingLateTreatmentId);
+    if (
+      !treatment
+      || !pendingLateLabName.trim()
+      || pendingLateReason.trim().length < 5
+    ) {
+      setActionError("Pilih tindakan, isi nama laboratorium, dan alasan order susulan minimal 5 karakter.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    setActionError(null);
+    setSuccessMessage(null);
+    try {
+      await repos.lab.createPendingLateLabOrder({
+        treatmentJobId: treatment.id,
+        labName: pendingLateLabName,
+        expectedAt: pendingLateExpectedAt || null,
+        reason: pendingLateReason
+      });
+      setIsPendingLateOrderModalOpen(false);
+      setSuccessMessage("Order lab susulan dibuat dengan status Order dibuat; hasil, tanggal penerimaan, dan nota belum dicatat.");
+      await loadOrders();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Gagal membuat order lab susulan.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const handleAdvanceStatus = async (order: LabOrder) => {
     const status = nextStatus[order.status];
     if (!status) return;
@@ -552,6 +600,14 @@ export const LabManagement: React.FC = () => {
               </select>
               <button
                 type="button"
+                onClick={openPendingLateOrder}
+                disabled={lateCorrectionTreatments.length === 0}
+                className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Buat Order Lab Susulan
+              </button>
+              <button
+                type="button"
                 onClick={openLateCorrection}
                 disabled={lateCorrectionTreatments.length === 0}
                 className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
@@ -664,7 +720,9 @@ export const LabManagement: React.FC = () => {
                     <p className="font-medium text-slate-800">{order.labName}</p>
                     {order.expectedAt && <p className="mt-1 text-[10px] text-slate-500">Target: {order.expectedAt}</p>}
                     {currentUser?.role === UserRole.SUPER_ADMIN && order.lateCorrectionReason && (
-                      <p className="mt-1 max-w-xs text-[10px] text-rose-700">Koreksi terlambat: {order.lateCorrectionReason}</p>
+                      <p className="mt-1 max-w-xs text-[10px] text-rose-700">
+                        {order.lateCorrectionType === "PENDING_ORDER" ? "Order susulan" : "Koreksi terlambat"}: {order.lateCorrectionReason}
+                      </p>
                     )}
                   </td>
                   <td className="px-4 py-3">
@@ -701,6 +759,8 @@ export const LabManagement: React.FC = () => {
                           </button>
                         )}
                       </>
+                    ) : order.lateCorrectionType === "PENDING_ORDER" && order.status !== "RECEIVED" ? (
+                      <span className="text-slate-400">Nota dicatat setelah hasil diterima</span>
                     ) : (
                       <button
                         type="button"
@@ -850,6 +910,55 @@ export const LabManagement: React.FC = () => {
               <button type="button" onClick={() => setIsLateCorrectionModalOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">Batal</button>
               <button disabled={isSubmitting || lateCorrectionTreatments.length === 0} className="rounded-lg bg-rose-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
                 {isSubmitting ? "Menyimpan..." : "Simpan Koreksi"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {isPendingLateOrderModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/40 p-4">
+          <form onSubmit={handleCreatePendingLateOrder} className="my-6 w-full max-w-xl space-y-4 rounded-xl bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">Buat Order Lab Susulan</h3>
+              <button type="button" onClick={() => setIsPendingLateOrderModalOpen(false)} className="text-slate-500">Tutup</button>
+            </div>
+            <p className="rounded-lg bg-amber-50 p-3 text-[11px] leading-5 text-amber-900">
+              Gunakan untuk tindakan prostodonti yang sudah terlanjur selesai di aplikasi tetapi order lab belum dibuat. Order dimulai sebagai “Order dibuat”; tanggal hasil dan biaya nota diisi setelah benar-benar diterima. Status dan tanggal klinis tindakan tidak diubah.
+            </p>
+            <label className="block text-xs font-semibold text-slate-700">
+              Tindakan selesai
+              <select
+                value={pendingLateTreatmentId}
+                onChange={(event) => setPendingLateTreatmentId(event.target.value)}
+                required
+                className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal"
+              >
+                {lateCorrectionTreatments.map((treatment) => (
+                  <option key={treatment.id} value={treatment.id}>
+                    {getTreatmentPatientName(treatment)} — {treatment.serviceNameSnapshot}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Nama laboratorium
+                <input value={pendingLateLabName} onChange={(event) => setPendingLateLabName(event.target.value)} required maxLength={150} className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
+              </label>
+              <label className="block text-xs font-semibold text-slate-700">
+                Perkiraan tanggal selesai (opsional)
+                <input type="date" value={pendingLateExpectedAt} onChange={(event) => setPendingLateExpectedAt(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
+              </label>
+            </div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Alasan order susulan
+              <textarea value={pendingLateReason} onChange={(event) => setPendingLateReason(event.target.value)} required minLength={5} maxLength={500} rows={3} className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setIsPendingLateOrderModalOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">Batal</button>
+              <button disabled={isSubmitting || lateCorrectionTreatments.length === 0} className="rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                {isSubmitting ? "Menyimpan..." : "Buat Order"}
               </button>
             </div>
           </form>

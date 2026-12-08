@@ -210,6 +210,65 @@ describe("Lab deployment safety", () => {
     })).rejects.toThrow("sudah memiliki order");
   });
 
+  it("creates a pending late lab order without claiming the result or invoice is received", async () => {
+    const visit = await new MockVisitRepository().createVisit({
+      patientId: "patient-1",
+      branchId: "branch-gebang",
+      visitType: VisitType.WALK_IN,
+      bookingId: null,
+      doctorId: "doc-syafira"
+    });
+    const treatment = await new MockTreatmentRepository().createTreatmentJob({
+      visitId: visit.id,
+      serviceId: "service-gipal-insertion",
+      doctorId: "doc-syafira",
+      priceSnapshot: 1200000
+    }, UserRole.DOCTOR, visit.branchId, "doc-syafira");
+    const db = MockDatabase.getInstance();
+    const storedTreatment = db.treatmentJobs.find((item) => item.id === treatment.id)!;
+    storedTreatment.status = TreatmentJobStatus.SELESAI;
+    storedTreatment.completedAt = AppClock.nowISO();
+    const originalTreatment = { ...storedTreatment };
+
+    const order = await new MockLabRepository().createPendingLateLabOrder({
+      treatmentJobId: treatment.id,
+      labName: "Laboratorium Gigi",
+      expectedAt: "2027-03-20",
+      reason: "Order terlewat sebelum menu lab tersedia"
+    });
+
+    expect(order.status).toBe("ORDERED");
+    expect(order.invoiceReceivedAt).toBeUndefined();
+    expect(order.invoiceNumber).toBeUndefined();
+    expect(order.invoiceAmount).toBeUndefined();
+    expect(order.receivedAt).toBeUndefined();
+    expect(order.lateCorrectionType).toBe("PENDING_ORDER");
+    expect(storedTreatment.status).toBe(originalTreatment.status);
+    expect(storedTreatment.completedAt).toBe(originalTreatment.completedAt);
+    expect(storedTreatment.labRequestedAt).toBe(originalTreatment.labRequestedAt);
+
+    const labRepo = new MockLabRepository();
+    await expect(labRepo.updateLabOrder(order.id, {
+      invoiceReceivedAt: AppClock.nowISO(),
+      invoiceNumber: "LAB-002",
+      invoiceDate: "2027-03-20",
+      invoiceAmount: 300000
+    })).rejects.toThrow("setelah hasil diterima");
+    const received = await labRepo.updateLabOrder(order.id, {
+      status: "RECEIVED",
+      receivedAt: AppClock.nowISO()
+    });
+    expect(received.status).toBe("RECEIVED");
+    expect(received.lateCorrectionType).toBe("PENDING_ORDER");
+    const invoiced = await labRepo.updateLabOrder(order.id, {
+      invoiceReceivedAt: AppClock.nowISO(),
+      invoiceNumber: "LAB-002",
+      invoiceDate: "2027-03-20",
+      invoiceAmount: 300000
+    });
+    expect(invoiced.invoiceAmount).toBe(300000);
+  });
+
   it("blocks lab payment journals from generic expense corrections", async () => {
     const db = MockDatabase.getInstance();
     db.journals.push({

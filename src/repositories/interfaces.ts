@@ -832,6 +832,12 @@ export interface LabRepository {
     invoiceAmount: number;
     reason: string;
   }): Promise<LabOrder>;
+  createPendingLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    expectedAt?: string | null;
+    reason: string;
+  }): Promise<LabOrder>;
   updateLabOrder(
     id: string,
     updates: Partial<Pick<LabOrder, "labName" | "status" | "expectedAt" | "sentAt" | "receivedAt" | "invoiceReceivedAt" | "invoiceNumber" | "invoiceDate" | "invoiceAmount">>

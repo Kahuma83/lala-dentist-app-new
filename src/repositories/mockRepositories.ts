@@ -10481,12 +10481,67 @@ export class MockLabRepository implements LabRepository {
     return { ...order };
   }
 
+  async createPendingLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    expectedAt?: string | null;
+    reason: string;
+  }): Promise<LabOrder> {
+    const treatment = db.treatmentJobs.find((item) => item.id === data.treatmentJobId);
+    const service = treatment && db.services.find((item) => item.id === treatment.serviceId);
+    if (!treatment || !service || !isLabOrderCandidateService(service)) {
+      throw new Error("Order susulan hanya dapat dibuat untuk tindakan yang memerlukan laboratorium.");
+    }
+    if (treatment.status !== "SELESAI" && treatment.status !== "DISERAHKAN") {
+      throw new Error("Order susulan hanya tersedia untuk tindakan yang sudah selesai atau diserahkan.");
+    }
+    if (db.labOrders.some((order) => order.treatmentJobId === treatment.id)) {
+      throw new Error("Tindakan ini sudah memiliki order laboratorium.");
+    }
+    if (!data.labName.trim()) {
+      throw new Error("Nama laboratorium wajib diisi.");
+    }
+    if (data.reason.trim().length < 5 || data.reason.trim().length > 500) {
+      throw new Error("Alasan order susulan wajib diisi 5 sampai 500 karakter.");
+    }
+    const now = AppClock.nowISO();
+    const order: LabOrder = {
+      id: `lab-order-${Date.now()}`,
+      treatmentJobId: treatment.id,
+      branchId: treatment.branchId,
+      labName: data.labName.trim(),
+      status: "ORDERED",
+      expectedAt: data.expectedAt || null,
+      lateCorrectionReason: data.reason.trim(),
+      lateCorrectionType: "PENDING_ORDER",
+      createdAt: now,
+      updatedAt: now
+    };
+    db.labOrders = [order, ...db.labOrders];
+    return { ...order };
+  }
+
   async updateLabOrder(
     id: string,
     updates: Partial<Pick<LabOrder, "labName" | "status" | "expectedAt" | "sentAt" | "receivedAt" | "invoiceReceivedAt" | "invoiceNumber" | "invoiceDate" | "invoiceAmount">>
   ): Promise<LabOrder> {
     const order = db.labOrders.find((item) => item.id === id);
     if (!order) throw new Error("Order laboratorium tidak ditemukan.");
+    if (
+      order.lateCorrectionType === "PENDING_ORDER"
+      && order.status !== "RECEIVED"
+      && (
+        updates.invoiceReceivedAt !== undefined
+        || updates.invoiceNumber !== undefined
+        || updates.invoiceDate !== undefined
+        || updates.invoiceAmount !== undefined
+      )
+    ) {
+      throw new Error("Nota dan biaya lab hanya dapat dicatat setelah hasil diterima.");
+    }
+    if (updates.status === "RECEIVED" && !updates.receivedAt && !order.receivedAt) {
+      throw new Error("Tanggal hasil diterima wajib dicatat.");
+    }
     if (order.invoiceReceivedAt && (
       updates.invoiceReceivedAt !== undefined
       || updates.invoiceNumber !== undefined
