@@ -92,6 +92,8 @@ export const LabManagement: React.FC = () => {
   const [lateInvoiceDate, setLateInvoiceDate] = useState(today());
   const [lateInvoiceAmount, setLateInvoiceAmount] = useState(0);
   const [lateCorrectionReason, setLateCorrectionReason] = useState("");
+  const [latePatientTreatmentPrice, setLatePatientTreatmentPrice] = useState(0);
+  const [latePriceCorrectionReason, setLatePriceCorrectionReason] = useState("");
 
   const [isPendingLateOrderModalOpen, setIsPendingLateOrderModalOpen] = useState(false);
   const [pendingLateTreatmentId, setPendingLateTreatmentId] = useState("");
@@ -103,6 +105,9 @@ export const LabManagement: React.FC = () => {
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
   const [invoiceAmount, setInvoiceAmount] = useState(0);
+  const [invoicePriceOrder, setInvoicePriceOrder] = useState<LabOrder | null>(null);
+  const [invoicePriceValue, setInvoicePriceValue] = useState(0);
+  const [invoicePriceReason, setInvoicePriceReason] = useState("");
 
   const [paymentOrder, setPaymentOrder] = useState<LabOrder | null>(null);
   const [paymentAmount, setPaymentAmount] = useState(0);
@@ -278,6 +283,8 @@ export const LabManagement: React.FC = () => {
     setLateInvoiceDate(today());
     setLateInvoiceAmount(0);
     setLateCorrectionReason("");
+    setLatePatientTreatmentPrice(0);
+    setLatePriceCorrectionReason("");
     setIsLateCorrectionModalOpen(true);
   };
 
@@ -293,6 +300,10 @@ export const LabManagement: React.FC = () => {
       || !Number.isSafeInteger(lateInvoiceAmount)
       || lateInvoiceAmount <= 0
       || lateCorrectionReason.trim().length < 5
+      || (latePatientTreatmentPrice !== 0
+        && (!Number.isSafeInteger(latePatientTreatmentPrice) || latePatientTreatmentPrice <= 0))
+      || (latePatientTreatmentPrice > 0 && latePriceCorrectionReason.trim().length < 5)
+      || (latePatientTreatmentPrice === 0 && latePriceCorrectionReason.trim().length > 0)
     ) {
       setActionError("Lengkapi tindakan, data laboratorium, nota, nominal, dan alasan koreksi dengan benar.");
       return;
@@ -309,10 +320,16 @@ export const LabManagement: React.FC = () => {
         invoiceNumber: lateInvoiceNumber,
         invoiceDate: lateInvoiceDate,
         invoiceAmount: lateInvoiceAmount,
-        reason: lateCorrectionReason
+        reason: lateCorrectionReason,
+        ...(latePatientTreatmentPrice > 0 ? {
+          patientTreatmentPrice: latePatientTreatmentPrice,
+          priceCorrectionReason: latePriceCorrectionReason
+        } : {})
       });
       setIsLateCorrectionModalOpen(false);
-      setSuccessMessage("Koreksi order lab tersimpan; status dan tanggal klinis tindakan tidak diubah.");
+      setSuccessMessage(latePatientTreatmentPrice > 0
+        ? "Koreksi order lab dan harga invoice pasien tersimpan; pembayaran lama tetap tercatat."
+        : "Koreksi order lab tersimpan; status dan tanggal klinis tindakan tidak diubah.");
       await loadOrders();
       try {
         const accruals = await compRepo.calculateAndAccrueForTreatment(treatment.id);
@@ -328,6 +345,70 @@ export const LabManagement: React.FC = () => {
       }
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Gagal mencatat koreksi order laboratorium terlambat.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const openInvoicePriceCorrection = (order: LabOrder) => {
+    setActionError(null);
+    setSuccessMessage(null);
+    setInvoicePriceOrder(order);
+    setInvoicePriceValue(0);
+    setInvoicePriceReason("");
+  };
+
+  const handleAdjustLateLabInvoice = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (
+      !invoicePriceOrder
+      || !Number.isSafeInteger(invoicePriceValue)
+      || invoicePriceValue <= 0
+      || invoicePriceReason.trim().length < 5
+    ) {
+      setActionError("Harga baru harus berupa Rupiah bulat lebih besar dari nol dan alasan minimal 5 karakter.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    setActionError(null);
+    setSuccessMessage(null);
+    try {
+      const result = await repos.lab.adjustLateLabOrderInvoice(
+        invoicePriceOrder.id,
+        invoicePriceValue,
+        invoicePriceReason
+      );
+      const statusLabel = result.status === InvoiceStatus.PAID
+        ? "LUNAS"
+        : result.status === InvoiceStatus.PARTIALLY_PAID
+          ? "BELUM LUNAS SEBAGIAN"
+          : "BELUM DIBAYAR";
+      setInvoicePriceOrder(null);
+      setSuccessMessage(
+        `Harga invoice ${result.invoiceNumber} dikoreksi. Status: ${statusLabel}; sisa tagihan: ${rupiah(result.outstandingAmount)}.`
+      );
+      try {
+        await refreshData();
+        await loadOrders();
+        const treatment = treatmentById.get(invoicePriceOrder.treatmentJobId);
+        if (treatment) {
+          const accruals = await compRepo.calculateAndAccrueForTreatment(treatment.id);
+          setSuccessMessage((message) => `${message} ${
+            accruals.length > 0
+              ? `${accruals.length} akrual kompensasi baru dihitung.`
+              : "Akrual kompensasi baru tidak dibuat; periksa pelunasan invoice dan akrual yang sudah ada."
+          }`);
+        }
+      } catch (error) {
+        setActionError(
+          `Koreksi harga tersimpan, tetapi data atau kompensasi belum berhasil diperbarui: ${
+            error instanceof Error ? error.message : "kesalahan tidak diketahui"
+          }`
+        );
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Gagal mengoreksi harga invoice pasien.");
     } finally {
       setIsSubmitting(false);
     }
@@ -748,6 +829,26 @@ export const LabManagement: React.FC = () => {
                         <p className="font-semibold text-slate-800">{rupiah(order.invoiceAmount)}</p>
                         <p className="mt-1 text-[10px] text-slate-500">{order.invoiceNumber} · {order.invoiceDate}</p>
                         <p className="mt-1 text-[10px] text-emerald-700">Nota diterima</p>
+                        {currentUser?.role === UserRole.SUPER_ADMIN
+                          && order.lateCorrectionReason
+                          && order.lateCorrectionType !== "PENDING_ORDER"
+                          && order.status === "RECEIVED"
+                          && order.receivedAt
+                          && !order.patientInvoicePriceAdjustedAt && (
+                            <button
+                              type="button"
+                              disabled={isSubmitting}
+                              onClick={() => openInvoicePriceCorrection(order)}
+                              className="mt-2 block text-[10px] font-semibold text-rose-700 underline disabled:opacity-50"
+                            >
+                              Koreksi harga invoice pasien
+                            </button>
+                          )}
+                        {order.patientInvoicePriceAdjustedAt && order.patientInvoiceNewTreatmentPrice != null && (
+                          <p className="mt-1 text-[10px] text-rose-700">
+                            Harga tindakan dikoreksi: {rupiah(order.patientInvoiceNewTreatmentPrice)}
+                          </p>
+                        )}
                         {(treatment?.status === "SELESAI" || treatment?.status === "DISERAHKAN") && (
                           <button
                             type="button"
@@ -901,6 +1002,34 @@ export const LabManagement: React.FC = () => {
                 Biaya aktual lab (Rp)
                 <input type="number" min={1} step={1} value={lateInvoiceAmount || ""} onChange={(event) => setLateInvoiceAmount(Number(event.target.value) || 0)} required className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal" />
               </label>
+              <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
+                Harga tindakan pada invoice pasien (Rp, opsional)
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={latePatientTreatmentPrice || ""}
+                  onChange={(event) => setLatePatientTreatmentPrice(Number(event.target.value) || 0)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal"
+                />
+                <span className="mt-1 block font-normal text-slate-500">
+                  Isi hanya jika harga tindakan di invoice pasien perlu dikoreksi; pembayaran yang sudah tercatat tidak diubah.
+                </span>
+              </label>
+              {latePatientTreatmentPrice > 0 && (
+                <label className="block text-xs font-semibold text-slate-700 sm:col-span-2">
+                  Alasan koreksi harga invoice
+                  <textarea
+                    value={latePriceCorrectionReason}
+                    onChange={(event) => setLatePriceCorrectionReason(event.target.value)}
+                    required
+                    minLength={5}
+                    maxLength={500}
+                    rows={2}
+                    className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal"
+                  />
+                </label>
+              )}
             </div>
             <label className="block text-xs font-semibold text-slate-700">
               Alasan koreksi
@@ -910,6 +1039,50 @@ export const LabManagement: React.FC = () => {
               <button type="button" onClick={() => setIsLateCorrectionModalOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">Batal</button>
               <button disabled={isSubmitting || lateCorrectionTreatments.length === 0} className="rounded-lg bg-rose-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
                 {isSubmitting ? "Menyimpan..." : "Simpan Koreksi"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {invoicePriceOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form onSubmit={handleAdjustLateLabInvoice} className="w-full max-w-lg space-y-4 rounded-xl bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">Koreksi Harga Invoice Pasien</h3>
+              <button type="button" onClick={() => setInvoicePriceOrder(null)} className="text-slate-500">Tutup</button>
+            </div>
+            <p className="rounded-lg bg-amber-50 p-3 text-[11px] leading-5 text-amber-900">
+              Koreksi hanya mengubah harga tindakan pada invoice pasien. Riwayat pembayaran tetap, lalu status dan sisa tagihan dihitung ulang. Gunakan harga sesuai keputusan klinik dan simpan bukti alasannya.
+            </p>
+            <label className="block text-xs font-semibold text-slate-700">
+              Harga tindakan baru (Rp)
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={invoicePriceValue || ""}
+                onChange={(event) => setInvoicePriceValue(Number(event.target.value) || 0)}
+                required
+                className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Alasan koreksi
+              <textarea
+                value={invoicePriceReason}
+                onChange={(event) => setInvoicePriceReason(event.target.value)}
+                required
+                minLength={5}
+                maxLength={500}
+                rows={3}
+                className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal"
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setInvoicePriceOrder(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">Batal</button>
+              <button disabled={isSubmitting} className="rounded-lg bg-rose-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                {isSubmitting ? "Menyimpan..." : "Simpan Koreksi Harga"}
               </button>
             </div>
           </form>

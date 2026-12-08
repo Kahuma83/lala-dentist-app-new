@@ -10999,6 +10999,11 @@ export class SupabaseLabRepository implements LabRepository {
       lateCorrectionReason: row.late_correction_reason || null,
       lateCorrectionBy: row.late_correction_by || null,
       lateCorrectionType: row.late_correction_type || null,
+      patientInvoicePriceAdjustedAt: row.patient_invoice_price_adjusted_at || null,
+      patientInvoiceNewTreatmentPrice: row.patient_invoice_new_treatment_price == null
+        ? null
+        : Number(row.patient_invoice_new_treatment_price),
+      patientInvoicePriceAdjustedBy: row.patient_invoice_price_adjusted_by || null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
@@ -11065,21 +11070,104 @@ export class SupabaseLabRepository implements LabRepository {
     invoiceDate: string;
     invoiceAmount: number;
     reason: string;
+    patientTreatmentPrice?: number;
+    priceCorrectionReason?: string;
   }): Promise<LabOrder> {
     ensureSupabaseConnected();
-    const { data: rows, error } = await supabase.rpc("record_late_lab_order_for_completed_treatment", {
+    if (data.patientTreatmentPrice !== undefined && (
+      !Number.isSafeInteger(data.patientTreatmentPrice)
+      || data.patientTreatmentPrice <= 0
+      || !data.priceCorrectionReason
+      || data.priceCorrectionReason.trim().length < 5
+      || data.priceCorrectionReason.trim().length > 500
+    )) {
+      throw new Error("Harga tindakan baru dan alasan koreksinya wajib valid.");
+    }
+    if (data.patientTreatmentPrice === undefined && data.priceCorrectionReason?.trim()) {
+      throw new Error("Alasan koreksi harga tidak dapat dikirim tanpa harga baru.");
+    }
+
+    const rpcName = data.patientTreatmentPrice === undefined
+      ? "record_late_lab_order_for_completed_treatment"
+      : "record_late_lab_order_with_invoice_price_correction";
+    const rpcArgs = {
       p_treatment_id: data.treatmentJobId,
       p_lab_name: data.labName.trim(),
       p_received_date: data.receivedDate,
       p_invoice_number: data.invoiceNumber.trim(),
       p_invoice_date: data.invoiceDate,
       p_invoice_amount: data.invoiceAmount,
-      p_reason: data.reason.trim()
-    });
+      p_reason: data.reason.trim(),
+      ...(data.patientTreatmentPrice !== undefined ? {
+        p_new_treatment_price: data.patientTreatmentPrice,
+        p_price_correction_reason: data.priceCorrectionReason?.trim()
+      } : {})
+    };
+    const { data: rows, error } = await supabase.rpc(rpcName, rpcArgs);
     if (error) throw new Error(`Gagal mencatat koreksi order laboratorium terlambat: ${error.message}`);
     const row = Array.isArray(rows) ? rows[0] : rows;
     if (!row) throw new Error("Koreksi order laboratorium tidak tersimpan.");
     return this.mapLabOrder(row);
+  }
+
+  async adjustLateLabOrderInvoice(
+    labOrderId: string,
+    newTreatmentPrice: number,
+    reason: string
+  ): Promise<{
+    invoiceId: string;
+    invoiceNumber: string;
+    previousTreatmentPrice: number;
+    newTreatmentPrice: number;
+    paidAmount: number;
+    outstandingAmount: number;
+    status: InvoiceStatus;
+    idempotent: boolean;
+  }> {
+    ensureSupabaseConnected();
+    if (!isValidUUID(labOrderId)) throw new Error("ID order laboratorium tidak valid.");
+    if (!Number.isSafeInteger(newTreatmentPrice) || newTreatmentPrice <= 0) {
+      throw new Error("Harga baru tindakan harus berupa Rupiah bulat lebih besar dari nol.");
+    }
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 5 || normalizedReason.length > 500) {
+      throw new Error("Alasan koreksi harga wajib diisi 5 sampai 500 karakter.");
+    }
+
+    const { data, error } = await supabase.rpc("apply_late_lab_invoice_price_correction", {
+      p_lab_order_id: labOrderId,
+      p_new_treatment_price: newTreatmentPrice,
+      p_reason: normalizedReason
+    });
+    if (error) throw new Error(`Gagal mengoreksi harga invoice: ${error.message}`);
+    if (!data || typeof data !== "object" || !data.invoice_id || !data.invoice_number) {
+      throw new Error("Database tidak mengembalikan hasil koreksi invoice yang valid.");
+    }
+
+    const result = {
+      invoiceId: String(data.invoice_id),
+      invoiceNumber: String(data.invoice_number),
+      previousTreatmentPrice: Number(data.previous_treatment_price),
+      newTreatmentPrice: Number(data.new_treatment_price),
+      paidAmount: Number(data.paid_amount),
+      outstandingAmount: Number(data.outstanding_amount),
+      status: data.status,
+      idempotent: Boolean(data.idempotent)
+    };
+    if (
+      !Number.isSafeInteger(result.previousTreatmentPrice)
+      || !Number.isSafeInteger(result.newTreatmentPrice)
+      || !Number.isSafeInteger(result.paidAmount)
+      || !Number.isSafeInteger(result.outstandingAmount)
+      || (
+        result.status !== InvoiceStatus.OPEN
+        && result.status !== InvoiceStatus.PAID
+        && result.status !== InvoiceStatus.PARTIALLY_PAID
+      )
+    ) {
+      throw new Error("Database mengembalikan nilai harga, saldo, atau status invoice yang tidak valid.");
+    }
+    return result;
   }
 
   async createPendingLateLabOrder(data: {

@@ -831,7 +831,23 @@ export interface LabRepository {
     invoiceDate: string;
     invoiceAmount: number;
     reason: string;
+    patientTreatmentPrice?: number;
+    priceCorrectionReason?: string;
   }): Promise<LabOrder>;
+  adjustLateLabOrderInvoice(
+    labOrderId: string,
+    newTreatmentPrice: number,
+    reason: string
+  ): Promise<{
+    invoiceId: string;
+    invoiceNumber: string;
+    previousTreatmentPrice: number;
+    newTreatmentPrice: number;
+    paidAmount: number;
+    outstandingAmount: number;
+    status: InvoiceStatus;
+    idempotent: boolean;
+  }>;
   createPendingLateLabOrder(data: {
     treatmentJobId: string;
     labName: string;
