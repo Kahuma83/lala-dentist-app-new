@@ -251,6 +251,7 @@ export const BookingManagement: React.FC = () => {
     education: ""
   });
   const [isCreatingPatient, setIsCreatingPatient] = useState(false);
+  const isCreatingPatientRef = useRef(false);
   const [isPatientEditorOpen, setIsPatientEditorOpen] = useState(false);
   const [isPatientLoading, setIsPatientLoading] = useState(false);
   const [isPatientSaving, setIsPatientSaving] = useState(false);
@@ -1052,6 +1053,8 @@ export const BookingManagement: React.FC = () => {
   };
 
   const handleCreatePatientForSchedule = async () => {
+    if (isCreatingPatientRef.current) return;
+
     const fullName = newPatientForm.fullName.trim();
     const medicalRecordNumber = newPatientForm.medicalRecordNumber.trim();
     const phone = newPatientForm.phone.trim();
@@ -1069,6 +1072,8 @@ export const BookingManagement: React.FC = () => {
       return;
     }
 
+    isCreatingPatientRef.current = true;
+    setIsCreatingPatient(true);
     try {
       const duplicates = await repos.patient.checkDuplicates(
         phone || undefined,
@@ -1095,7 +1100,6 @@ export const BookingManagement: React.FC = () => {
         return;
       }
 
-      setIsCreatingPatient(true);
       const branchId = formBranchId || currentUser?.assignedBranchId || "";
       const patient = await repos.patient.createPatient(
         {
@@ -1139,6 +1143,7 @@ export const BookingManagement: React.FC = () => {
       console.error("Gagal menambahkan pasien dari formulir jadwal:", error);
       setFormError(error instanceof Error ? error.message : "Gagal menambahkan pasien baru.");
     } finally {
+      isCreatingPatientRef.current = false;
       setIsCreatingPatient(false);
     }
   };

@@ -1153,11 +1153,14 @@ export class SupabasePatientRepository implements PatientRepository {
           );
           patient.medicalHistoryNotes = patientData.medicalHistoryNotes;
         }
-        const [withBranchRms] = await this.attachBranchMedicalRecordNumbers([patient]);
-        if (finalRM && effBranch && !getPatientMedicalRecordNumber(withBranchRms, effBranch)) {
-          throw new Error("Profil tersimpan tetapi No. RM cabang belum berhasil ditautkan. Periksa migrasi RM cabang sebelum melanjutkan.");
+        let patientWithBranchRms = patient;
+        if (finalRM && effBranch) {
+          [patientWithBranchRms] = await this.attachBranchMedicalRecordNumbers([patient]);
+          if (!getPatientMedicalRecordNumber(patientWithBranchRms, effBranch)) {
+            throw new Error("Profil tersimpan tetapi No. RM cabang belum berhasil ditautkan. Periksa migrasi RM cabang sebelum melanjutkan.");
+          }
         }
-        return redactPatientPhone(withBranchRms, currentUserRole);
+        return redactPatientPhone(patientWithBranchRms, currentUserRole);
       }
 
       throw new Error(lastErrorMsg || "Gagal menyimpan data pasien ke tabel patient_profiles / patients Supabase (RLS/Koneksi bermasalah).");
