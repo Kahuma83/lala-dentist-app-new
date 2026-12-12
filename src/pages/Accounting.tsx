@@ -223,6 +223,14 @@ export const Accounting: React.FC = () => {
   const [reversalReason, setReversalReason] = useState("");
   const [reversalDate, setReversalDate] = useState(new Date().toISOString().slice(0, 10));
   const [isReversingJournal, setIsReversingJournal] = useState(false);
+  const [isLateLabRedateModalOpen, setIsLateLabRedateModalOpen] = useState(false);
+  const [lateLabRedatePreview, setLateLabRedatePreview] = useState<Awaited<
+    ReturnType<typeof accountingRepo.previewLateLabInvoiceJournalRedate>
+  > | null>(null);
+  const [lateLabRedateReason, setLateLabRedateReason] = useState("");
+  const [lateLabRedateConfirmed, setLateLabRedateConfirmed] = useState(false);
+  const [isLoadingLateLabRedatePreview, setIsLoadingLateLabRedatePreview] = useState(false);
+  const [isRedatingLateLabJournal, setIsRedatingLateLabJournal] = useState(false);
   const [isCreateJournalOpen, setIsCreateJournalOpen] = useState(false);
   const [isEditAccountOpen, setIsEditAccountOpen] = useState(false);
   const [selectedAccountForEdit, setSelectedAccountForEdit] = useState<ChartOfAccount | null>(null);
@@ -686,6 +694,7 @@ export const Accounting: React.FC = () => {
 
   const handleOpenJournalDetails = async (journal: JournalEntry) => {
     setSelectedJournal(journal);
+    setLateLabRedatePreview(null);
     setActionError(null);
     try {
       const details = await accountingRepo.getJournalById(
@@ -735,12 +744,87 @@ export const Accounting: React.FC = () => {
   const selectedJournalHasReversal = selectedJournal
     ? localJournals.some((journal) => journal.reversalOfJournalId === selectedJournal.id)
     : false;
+  const selectedJournalIsLateLabPriceAdjustment = Boolean(
+    selectedJournal?.sourceType === JournalSourceType.ADJUSTMENT
+    && selectedJournal.description.startsWith("Penyesuaian harga invoice dari koreksi order lab:")
+  );
+  const selectedJournalIsLateLabPriceReplacement = Boolean(
+    selectedJournal?.sourceType === JournalSourceType.ADJUSTMENT
+    && selectedJournal.sourceId?.includes(":REDATE:")
+  );
   const selectedJournalCanReverse = Boolean(
     selectedJournal?.status === JournalStatus.POSTED
     && [JournalSourceType.EXPENSE, JournalSourceType.MANUAL, JournalSourceType.ADJUSTMENT].includes(selectedJournal.sourceType)
+    && !selectedJournalIsLateLabPriceAdjustment
+    && !selectedJournalIsLateLabPriceReplacement
     && !(selectedJournal.sourceType === JournalSourceType.EXPENSE && selectedJournal.sourceId?.startsWith("RECURRING_SETTLEMENT:"))
     && !selectedJournalHasReversal
   );
+
+  const handlePreviewLateLabJournalRedate = async () => {
+    if (!selectedJournal) return;
+    setIsLoadingLateLabRedatePreview(true);
+    setActionError(null);
+    try {
+      const preview = await accountingRepo.previewLateLabInvoiceJournalRedate(selectedJournal.id);
+      if (!preview.canRedate) {
+        throw new Error(preview.message || "Jurnal ini tidak dapat dikoreksi tanggalnya.");
+      }
+      setLateLabRedatePreview(preview);
+      setLateLabRedateReason("");
+      setLateLabRedateConfirmed(false);
+      setIsLateLabRedateModalOpen(true);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Gagal memuat preview koreksi tanggal jurnal.");
+    } finally {
+      setIsLoadingLateLabRedatePreview(false);
+    }
+  };
+
+  const handleConfirmLateLabJournalRedate = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!selectedJournal || !lateLabRedatePreview) return;
+    const reason = lateLabRedateReason.trim();
+    if (reason.length < 5 || reason.length > 500) {
+      setActionError("Alasan koreksi tanggal wajib diisi 5 sampai 500 karakter.");
+      return;
+    }
+    if (!lateLabRedateConfirmed) {
+      setActionError("Konfirmasi tanggal invoice dan dampak periode laporan terlebih dahulu.");
+      return;
+    }
+
+    setIsRedatingLateLabJournal(true);
+    setActionError(null);
+    try {
+      const result = await accountingRepo.redateLateLabInvoiceJournal(
+        selectedJournal.id,
+        lateLabRedatePreview.invoiceDate,
+        reason
+      );
+      await refreshData();
+      await loadJournalsData();
+      const replacement = await accountingRepo.getJournalById(
+        result.replacement.id,
+        currentUser?.role,
+        currentUser?.role === UserRole.BRANCH_ADMIN
+          ? currentUser.assignedBranchId || currentUser.branchId
+          : null
+      );
+      setSelectedJournal(replacement || result.replacement);
+      setSuccessMessage(
+        `Jurnal lama dibalik dan jurnal pengganti dicatat pada tanggal invoice ${lateLabRedatePreview.invoiceDate}.`
+      );
+      setIsLateLabRedateModalOpen(false);
+      setLateLabRedatePreview(null);
+      setLateLabRedateReason("");
+      setLateLabRedateConfirmed(false);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Gagal mengoreksi tanggal jurnal lab.");
+    } finally {
+      setIsRedatingLateLabJournal(false);
+    }
+  };
 
   // Delete / Koreksi journal (Super Admin / Draft)
   const handleConfirmDeleteJournal = async () => {
@@ -2194,6 +2278,20 @@ export const Accounting: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
+                {isSuper
+                  && selectedJournal.status === JournalStatus.POSTED
+                  && selectedJournalIsLateLabPriceAdjustment
+                  && !selectedJournalHasReversal && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePreviewLateLabJournalRedate()}
+                    disabled={isLoadingLateLabRedatePreview}
+                    className="inline-flex items-center gap-2 px-3 py-2 bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    {isLoadingLateLabRedatePreview ? "Memuat preview..." : "Koreksi Tanggal Invoice"}
+                  </button>
+                )}
                 {selectedJournalCanReverse && (
                   <button
                     type="button"
@@ -2657,6 +2755,132 @@ export const Accounting: React.FC = () => {
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 {isReversingJournal ? "Memproses..." : "Konfirmasi Pembalik"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {isLateLabRedateModalOpen && selectedJournal && lateLabRedatePreview && (
+        <div className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={(event) => void handleConfirmLateLabJournalRedate(event)}
+            className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-2xl w-full p-6 space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="font-bold text-indigo-800 text-sm flex items-center gap-2">
+                <RotateCcw className="w-4 h-4" /> Preview Koreksi Tanggal Jurnal Lab
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsLateLabRedateModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+                aria-label="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 grid grid-cols-2 gap-3">
+              <div>
+                <span className="block text-slate-500">Jurnal asal</span>
+                <span className="font-mono font-semibold">{lateLabRedatePreview.journalNumber}</span>
+              </div>
+              <div>
+                <span className="block text-slate-500">Invoice</span>
+                <span className="font-mono font-semibold">{lateLabRedatePreview.invoiceNumber}</span>
+              </div>
+              <div>
+                <span className="block text-slate-500">Tanggal jurnal saat ini</span>
+                <span className="font-semibold">{lateLabRedatePreview.currentDate}</span>
+              </div>
+              <div>
+                <span className="block text-slate-500">Tanggal pengganti (tanggal invoice)</span>
+                <span className="font-semibold text-indigo-800">{lateLabRedatePreview.invoiceDate}</span>
+              </div>
+              <div className="col-span-2">
+                <span className="block text-slate-500">Nilai koreksi</span>
+                <span className="font-semibold">{formatRupiah(lateLabRedatePreview.amount)}</span>
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 text-slate-700">
+                  <tr>
+                    <th className="px-3 py-2">Akun</th>
+                    <th className="px-3 py-2 text-right">Debit</th>
+                    <th className="px-3 py-2 text-right">Kredit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {lateLabRedatePreview.lines.map((line, index) => (
+                    <tr key={`${line.accountCode}-${index}`}>
+                      <td className="px-3 py-2">
+                        <span className="font-mono font-semibold">{line.accountCode}</span>{" "}
+                        {line.accountName}
+                      </td>
+                      <td className="px-3 py-2 text-right">{line.debit ? formatRupiah(line.debit) : "-"}</td>
+                      <td className="px-3 py-2 text-right">{line.credit ? formatRupiah(line.credit) : "-"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+              Jurnal asal tetap tersimpan. Sistem akan membuat jurnal pembalik pada tanggal saat koreksi dan jurnal
+              pengganti pada tanggal invoice. Ini mengubah laba rugi periode tanggal invoice; jika periode itu sudah
+              ditutup, laporan periode tersebut juga akan berubah.
+            </div>
+
+            <label className="block">
+              <span className="mb-1 block font-semibold text-slate-700">Alasan koreksi tanggal (5–500 karakter) *</span>
+              <textarea
+                rows={3}
+                value={lateLabRedateReason}
+                onChange={(event) => setLateLabRedateReason(event.target.value)}
+                minLength={5}
+                maxLength={500}
+                required
+                placeholder="Contoh: Harga tindakan telah disepakati pada tanggal invoice; koreksi terlambat karena proses hasil lab."
+                className="w-full rounded-lg border border-slate-200 p-2"
+              />
+            </label>
+
+            <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-3 text-slate-700">
+              <input
+                type="checkbox"
+                checked={lateLabRedateConfirmed}
+                onChange={(event) => setLateLabRedateConfirmed(event.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Saya sudah memeriksa nomor invoice, tanggal tujuan, nilai, dan akun di atas serta menyetujui dampak
+                perubahan pada laporan laba rugi periode invoice.
+              </span>
+            </label>
+
+            {actionError && <div role="alert" className="rounded-lg bg-rose-50 p-2 text-rose-700">{actionError}</div>}
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => setIsLateLabRedateModalOpen(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 font-semibold text-slate-600"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  isRedatingLateLabJournal
+                  || !lateLabRedateConfirmed
+                  || lateLabRedateReason.trim().length < 5
+                }
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-700 px-4 py-2 font-semibold text-white disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {isRedatingLateLabJournal ? "Memproses..." : "Konfirmasi Koreksi"}
               </button>
             </div>
           </form>

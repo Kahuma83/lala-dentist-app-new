@@ -1304,6 +1304,30 @@ export interface CorrectPostedExpenseResult {
   replacement: JournalEntry;
 }
 
+export interface LateLabInvoiceJournalRedatePreview {
+  canRedate: boolean;
+  message: string | null;
+  journalId: string;
+  journalNumber: string;
+  currentDate: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  branchId: string;
+  amount: number;
+  lines: Array<{
+    accountCode: string;
+    accountName: string;
+    debit: number;
+    credit: number;
+  }>;
+}
+
+export interface LateLabInvoiceJournalRedateResult {
+  reversal: JournalEntry;
+  replacement: JournalEntry;
+}
+
 export interface LedgerQuery {
   accountId?: string;
   accountCode?: string;
@@ -1407,6 +1431,14 @@ export interface AccountingRepository {
     currentUserRole?: UserRole,
     userBranchId?: string | null
   ): Promise<JournalEntry>;
+  previewLateLabInvoiceJournalRedate(
+    journalId: string
+  ): Promise<LateLabInvoiceJournalRedatePreview>;
+  redateLateLabInvoiceJournal(
+    journalId: string,
+    expectedInvoiceDate: string,
+    reason: string
+  ): Promise<LateLabInvoiceJournalRedateResult>;
   correctPostedExpense(
     input: CorrectPostedExpenseInput,
     correctedBy: string,
