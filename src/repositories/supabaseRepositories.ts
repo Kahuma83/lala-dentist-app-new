@@ -9758,26 +9758,33 @@ export class SupabaseAccountingRepository implements AccountingRepository {
     }
 
     ensureSupabaseConnected();
-    let request = supabase
-      .from("journal_lines")
-      .select("*, journal:journal_entries!inner(*), account:chart_of_accounts!inner(*)")
-      .neq("journal.status", JournalStatus.VOID);
-
-    if (query?.includeDrafts !== true) {
-      request = request.eq("journal.status", JournalStatus.POSTED);
-    }
-
     const effectiveBranchId = currentUserRole === UserRole.BRANCH_ADMIN
       ? userBranchId
       : query?.branchId && query.branchId !== "ALL"
         ? query.branchId
         : undefined;
-    if (effectiveBranchId) request = request.eq("branch_id", effectiveBranchId);
-    if (query?.dateFrom) request = request.gte("journal.journal_date", query.dateFrom);
-    if (query?.dateTo) request = request.lte("journal.journal_date", query.dateTo);
+    const pageSize = 1000;
+    const data: any[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let request = supabase
+        .from("journal_lines")
+        .select("*, journal:journal_entries!inner(*), account:chart_of_accounts!inner(*)")
+        .order("id", { ascending: true })
+        .neq("journal.status", JournalStatus.VOID);
 
-    const { data, error } = await request;
-    if (error) throw new Error(`Gagal memuat riwayat keuangan: ${error.message}`);
+      if (query?.includeDrafts !== true) {
+        request = request.eq("journal.status", JournalStatus.POSTED);
+      }
+      if (effectiveBranchId) request = request.eq("branch_id", effectiveBranchId);
+      if (query?.dateFrom) request = request.gte("journal.journal_date", query.dateFrom);
+      if (query?.dateTo) request = request.lte("journal.journal_date", query.dateTo);
+
+      const { data: page, error } = await request.range(offset, offset + pageSize - 1);
+      if (error) throw new Error(`Gagal memuat riwayat keuangan: ${error.message}`);
+      const rows = page || [];
+      data.push(...rows);
+      if (rows.length < pageSize) break;
+    }
 
     const invoiceIds = new Set<string>();
     const paymentIds: string[] = [];
@@ -9966,15 +9973,21 @@ export class SupabaseAccountingRepository implements AccountingRepository {
     const accounts = await this.getAccounts();
     const accountMap = new Map(accounts.map((account) => [account.id, account]));
     const revenueTotals = new Map<string, number>();
+    const dailyRevenueTotals = new Map<string, number>();
     const expenseTotals = new Map<string, number>();
 
     for (const entry of entries) {
       const account = accountMap.get(entry.accountId);
       if (!account) continue;
       if (account.accountType === AccountType.REVENUE) {
+        const netRevenue = entry.credit - entry.debit;
         revenueTotals.set(
           account.id,
-          (revenueTotals.get(account.id) || 0) + entry.credit - entry.debit
+          (revenueTotals.get(account.id) || 0) + netRevenue
+        );
+        dailyRevenueTotals.set(
+          entry.journalDate,
+          (dailyRevenueTotals.get(entry.journalDate) || 0) + netRevenue
         );
       } else if (account.accountType === AccountType.EXPENSE) {
         expenseTotals.set(
@@ -9998,6 +10011,9 @@ export class SupabaseAccountingRepository implements AccountingRepository {
         })
         .sort((a, b) => a.accountCode.localeCompare(b.accountCode));
     const revenues = toReportItems(revenueTotals);
+    const dailyRevenues = Array.from(dailyRevenueTotals.entries())
+      .map(([date, amount]) => ({ date, amount }))
+      .sort((a, b) => a.date.localeCompare(b.date));
     const expenses = toReportItems(expenseTotals);
     const totalRevenue = revenues.reduce((sum, item) => sum + item.amount, 0);
     const totalExpense = expenses.reduce((sum, item) => sum + item.amount, 0);
@@ -10019,6 +10035,7 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       dateFrom: query?.dateFrom,
       dateTo: query?.dateTo,
       revenues,
+      dailyRevenues,
       totalRevenue,
       expenses,
       totalExpense,
