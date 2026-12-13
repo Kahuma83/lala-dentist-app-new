@@ -8322,6 +8322,7 @@ export class MockAccountingRepository implements AccountingRepository {
     });
 
     const revenueMap = new Map<string, { code: string; name: string; category: AccountCategory; amount: number }>();
+    const dailyRevenueMap = new Map<string, number>();
     const expenseMap = new Map<string, { code: string; name: string; category: AccountCategory; amount: number }>();
 
     for (const j of validJournals) {
@@ -8335,6 +8336,10 @@ export class MockAccountingRepository implements AccountingRepository {
           const curr = revenueMap.get(acc.id) || { code: acc.code, name: acc.name, category: acc.accountCategory, amount: 0 };
           curr.amount += netCredit;
           revenueMap.set(acc.id, curr);
+          dailyRevenueMap.set(
+            j.journalDate,
+            (dailyRevenueMap.get(j.journalDate) || 0) + netCredit
+          );
         } else if (acc.accountType === AccountType.EXPENSE) {
           // Expense normal balance DEBIT (Debit - Credit)
           const netDebit = l.debit - l.credit;
@@ -8366,6 +8371,9 @@ export class MockAccountingRepository implements AccountingRepository {
       .sort((a, b) => a.accountCode.localeCompare(b.accountCode));
 
     const totalRevenue = revenues.reduce((s, r) => s + r.amount, 0);
+    const dailyRevenues = Array.from(dailyRevenueMap.entries())
+      .map(([date, amount]) => ({ date, amount }))
+      .sort((a, b) => a.date.localeCompare(b.date));
     const totalExpense = expenses.reduce((s, e) => s + e.amount, 0);
 
     const branch = effectiveBranchId ? (db.branches || []).find(b => b.id === effectiveBranchId) : null;
@@ -8376,6 +8384,7 @@ export class MockAccountingRepository implements AccountingRepository {
       dateFrom: query?.dateFrom,
       dateTo: query?.dateTo,
       revenues,
+      dailyRevenues,
       totalRevenue,
       expenses,
       totalExpense,

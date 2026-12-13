@@ -1347,6 +1347,7 @@ export interface IncomeStatementReport {
   dateFrom?: string;
   dateTo?: string;
   revenues: IncomeStatementReportItem[];
+  dailyRevenues: Array<{ date: string; amount: number }>;
   totalRevenue: number;
   expenses: IncomeStatementReportItem[];
   totalExpense: number;
