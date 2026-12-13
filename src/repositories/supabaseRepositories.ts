@@ -9798,17 +9798,36 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       }
     }
 
+    const fetchRowsForIds = async (
+      ids: string[],
+      fetchBatch: (batch: string[]) => PromiseLike<{ data: any[] | null; error: { message: string } | null }>,
+      errorLabel: string
+    ) => {
+      const batchSize = 100;
+      const batches: string[][] = [];
+      for (let offset = 0; offset < ids.length; offset += batchSize) {
+        batches.push(ids.slice(offset, offset + batchSize));
+      }
+
+      const results = await Promise.all(batches.map(fetchBatch));
+      const failedResult = results.find((result) => result.error);
+      if (failedResult?.error) throw new Error(`${errorLabel}: ${failedResult.error.message}`);
+      return results.flatMap((result) => result.data || []);
+    };
+
     const invoiceNumbers = new Map<string, string>();
-    const [{ data: invoiceRows, error: invoiceError }, { data: paymentRows, error: paymentError }] = await Promise.all([
-      invoiceIds.size > 0
-        ? supabase.from("invoices").select("id, invoice_number").in("id", Array.from(invoiceIds))
-        : Promise.resolve({ data: [], error: null }),
-      paymentIds.length > 0
-        ? supabase.from("payment_transactions").select("id, receipt_number, invoice_id").in("id", paymentIds)
-        : Promise.resolve({ data: [], error: null })
+    const [invoiceRows, paymentRows] = await Promise.all([
+      fetchRowsForIds(
+        Array.from(invoiceIds),
+        (batch) => supabase.from("invoices").select("id, invoice_number").in("id", batch),
+        "Gagal memuat nomor invoice untuk riwayat keuangan"
+      ),
+      fetchRowsForIds(
+        Array.from(new Set(paymentIds)),
+        (batch) => supabase.from("payment_transactions").select("id, receipt_number, invoice_id").in("id", batch),
+        "Gagal memuat nomor kwitansi untuk riwayat keuangan"
+      )
     ]);
-    if (invoiceError) throw new Error(`Gagal memuat nomor invoice untuk riwayat keuangan: ${invoiceError.message}`);
-    if (paymentError) throw new Error(`Gagal memuat nomor kwitansi untuk riwayat keuangan: ${paymentError.message}`);
 
     for (const row of invoiceRows || []) {
       if (row.invoice_number) invoiceNumbers.set(row.id, row.invoice_number);
@@ -9817,17 +9836,13 @@ export class SupabaseAccountingRepository implements AccountingRepository {
     const relatedInvoiceIds = Array.from(new Set(
       (paymentRows || []).map((row) => row.invoice_id).filter((id): id is string => Boolean(id))
     )).filter((id) => !invoiceNumbers.has(id));
-    if (relatedInvoiceIds.length > 0) {
-      const { data: relatedInvoiceRows, error: relatedInvoiceError } = await supabase
-        .from("invoices")
-        .select("id, invoice_number")
-        .in("id", relatedInvoiceIds);
-      if (relatedInvoiceError) {
-        throw new Error(`Gagal memuat nomor invoice pembayaran: ${relatedInvoiceError.message}`);
-      }
-      for (const row of relatedInvoiceRows || []) {
-        if (row.invoice_number) invoiceNumbers.set(row.id, row.invoice_number);
-      }
+    const relatedInvoiceRows = await fetchRowsForIds(
+      relatedInvoiceIds,
+      (batch) => supabase.from("invoices").select("id, invoice_number").in("id", batch),
+      "Gagal memuat nomor invoice pembayaran"
+    );
+    for (const row of relatedInvoiceRows) {
+      if (row.invoice_number) invoiceNumbers.set(row.id, row.invoice_number);
     }
 
     const referenceLabels = new Map<string, string>();
