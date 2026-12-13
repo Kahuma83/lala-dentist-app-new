@@ -295,6 +295,7 @@ export const Accounting: React.FC = () => {
   }, [activeTab, plBranchFilter, plDateFrom, plDateTo]);
 
   const loadIncomeStatementData = async () => {
+    setActionError(null);
     try {
       setLoading(true);
       const effectiveBranch = isSuper
@@ -347,6 +348,7 @@ export const Accounting: React.FC = () => {
   };
 
   const loadLedgerData = async () => {
+    setActionError(null);
     try {
       setLoading(true);
       const branchIdParam = ledgerBranchFilter === "ALL" ? undefined : ledgerBranchFilter;

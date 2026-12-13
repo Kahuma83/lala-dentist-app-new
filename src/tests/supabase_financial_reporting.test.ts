@@ -228,6 +228,80 @@ describe("Supabase financial reporting", () => {
     ]);
   });
 
+  it("batches invoice reference lookups to avoid oversized API requests", async () => {
+    const invoiceRecords = Array.from({ length: 250 }, (_, index) => {
+      const id = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
+      return { id, invoice_number: `INV-GEB-${index + 1}` };
+    });
+    const invoiceJournalRows = invoiceRecords.map((invoice, index) => ({
+      ...ledgerRows[0],
+      id: `line-invoice-revenue-${index}`,
+      description: `Pendapatan Invoice #${invoice.id}`,
+      journal: {
+        ...ledgerRows[0].journal,
+        id: `journal-invoice-${index}`,
+        source_id: invoice.id
+      },
+      account: revenueAccount
+    }));
+    const requestedInvoiceBatchSizes: number[] = [];
+
+    mockSupabase.from.mockImplementation((table: string) => {
+      const rows = table === "journal_lines"
+        ? invoiceJournalRows
+        : table === "chart_of_accounts"
+          ? [revenueAccount, receivableAccount]
+          : table === "invoices"
+            ? invoiceRecords
+            : [];
+      let requestedIds: string[] = [];
+      let rangeStart = 0;
+      let rangeEnd = rows.length - 1;
+      const query = {
+        select: vi.fn(() => query),
+        eq: vi.fn(() => query),
+        neq: vi.fn(() => query),
+        gte: vi.fn(() => query),
+        lte: vi.fn(() => query),
+        order: vi.fn(() => query),
+        in: vi.fn((_column: string, ids: string[]) => {
+          if (table === "invoices") requestedInvoiceBatchSizes.push(ids.length);
+          requestedIds = ids;
+          return query;
+        }),
+        range: vi.fn((start: number, end: number) => {
+          rangeStart = start;
+          rangeEnd = end;
+          return query;
+        }),
+        maybeSingle: vi.fn(async () => ({ data: { name: "Cabang Gebang" }, error: null })),
+        then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) => {
+          if (table === "invoices" && requestedIds.length > 100) {
+            return Promise.resolve({ data: null, error: { message: "Bad Request" } }).then(resolve, reject);
+          }
+          const matchingRows = table === "invoices"
+            ? rows.filter((row) => requestedIds.includes(row.id))
+            : rows;
+          return Promise.resolve({
+            data: matchingRows.slice(rangeStart, rangeEnd + 1),
+            error: null
+          }).then(resolve, reject);
+        }
+      };
+      return query;
+    });
+
+    const entries = await repository.getLedgerEntries(
+      { branchId: gebangBranchId },
+      UserRole.SUPER_ADMIN,
+      gebangBranchId
+    );
+
+    expect(entries).toHaveLength(250);
+    expect(requestedInvoiceBatchSizes).toEqual([100, 100, 50]);
+    expect(entries[0].description).toContain("INV-GEB-1");
+  });
+
   it("rejects income statement access for branch admins", async () => {
     await expect(
       repository.getIncomeStatementReport(
