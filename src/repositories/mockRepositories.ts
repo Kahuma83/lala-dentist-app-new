@@ -3865,7 +3865,7 @@ export class MockTreatmentRepository implements TreatmentRepository {
     const start = Date.parse(startInclusive);
     const end = Date.parse(endExclusive);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
-      throw new Error("Rentang bulan sinkronisasi tidak valid.");
+      throw new Error("Rentang periode sinkronisasi tidak valid.");
     }
 
     const paidInvoiceIds = new Set(db.invoices

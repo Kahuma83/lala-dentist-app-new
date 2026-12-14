@@ -44,12 +44,11 @@ import {
   Pencil
 } from "lucide-react";
 import { normalizeReferralServiceName } from "../utils/referralIncentives";
-import { getTodayDateString } from "../utils/dateUtils";
 import {
   AccrualPeriod,
   filterAccrualsByPeriod,
   formatDateInputValue,
-  getOperationalMonthUtcRange
+  getAccrualPeriodUtcRange
 } from "../utils/accrualPeriodFilter";
 import { canCorrectAccrualDate } from "../utils/accrualDateCorrection";
 
@@ -126,7 +125,6 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   } | null>(null);
   const [accrualPeriod, setAccrualPeriod] = useState<AccrualPeriod>("MONTH");
   const [accrualPeriodDate, setAccrualPeriodDate] = useState(() => formatDateInputValue(new Date()));
-  const [syncMonth, setSyncMonth] = useState(() => getTodayDateString().slice(0, 7));
 
   const [activeTab, setActiveTab] = useState<"RULES" | "ACCRUALS">("RULES");
   const [showRuleModal, setShowRuleModal] = useState(false);
@@ -632,9 +630,9 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
 
   const handleSyncCompletedTreatmentAccruals = async () => {
     if (currentUser?.role !== UserRole.SUPER_ADMIN || syncingAccruals) return;
-    const syncRange = getOperationalMonthUtcRange(syncMonth);
+    const syncRange = getAccrualPeriodUtcRange(accrualPeriod, accrualPeriodDate);
     if (!syncRange) {
-      setErrorMessage("Pilih bulan invoice yang valid untuk sinkronisasi.");
+      setErrorMessage("Pilih periode akrual yang valid untuk sinkronisasi.");
       return;
     }
     setSyncingAccruals(true);
@@ -706,8 +704,8 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       });
       setFeedbackMessage(
         newAccruals.length > 0
-          ? `${newAccruals.length} akrual kompensasi berhasil disinkronkan dari ${completedTreatments.length} tindakan dengan invoice lunas pada bulan yang dipilih.`
-          : `Tidak ada akrual baru dari ${completedTreatments.length} tindakan selesai dengan invoice lunas pada bulan yang dipilih. Pastikan aturan kompensasi aktif dan tanggal berlakunya sesuai.`
+          ? `${newAccruals.length} akrual kompensasi berhasil disinkronkan dari ${completedTreatments.length} tindakan dengan invoice lunas pada periode yang dipilih.`
+          : `Tidak ada akrual baru dari ${completedTreatments.length} tindakan selesai dengan invoice lunas pada periode yang dipilih. Pastikan aturan kompensasi aktif dan tanggal berlakunya sesuai.`
       );
       if (failures.length > 0) {
         setErrorMessage(`${failures.length} tindakan gagal disinkronkan. Contoh: ${failures[0]}`);
@@ -1369,25 +1367,13 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
             <div className="flex flex-col gap-3 p-3 border-b border-slate-100 sm:flex-row sm:items-end sm:justify-between">
               <div className="space-y-2">
                 <p className="text-xs text-slate-500">
-                  Sinkronisasi hanya memeriksa tindakan selesai dengan invoice lunas pada bulan pembayaran yang dipilih. Akrual yang sudah ada tidak diduplikasi.
+                  Sinkronisasi mengikuti filter periode di bawah. Hanya tindakan selesai dengan invoice lunas pada periode itu yang diperiksa; akrual yang sudah ada tidak diduplikasi.
                 </p>
-                <label className="flex w-fit flex-col gap-1 text-[11px] font-semibold text-slate-600">
-                  Bulan invoice dibayar
-                  <input
-                    type="month"
-                    value={syncMonth}
-                    onChange={(event) => {
-                      if (event.target.value) setSyncMonth(event.target.value);
-                    }}
-                    disabled={syncingAccruals}
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700 disabled:bg-slate-100"
-                  />
-                </label>
               </div>
               <button
                 type="button"
                 onClick={handleSyncCompletedTreatmentAccruals}
-                disabled={syncingAccruals || !getOperationalMonthUtcRange(syncMonth)}
+                disabled={syncingAccruals || !getAccrualPeriodUtcRange(accrualPeriod, accrualPeriodDate)}
                 className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingAccruals ? "animate-spin" : ""}`} />
@@ -1395,7 +1381,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                   ? syncProgress
                     ? `Sinkron ${syncProgress.completed}/${syncProgress.total}...`
                     : "Menyiapkan sinkronisasi..."
-                  : "Sinkronkan Bulan Dipilih"}
+                  : "Sinkronkan Periode Dipilih"}
               </button>
             </div>
           )}

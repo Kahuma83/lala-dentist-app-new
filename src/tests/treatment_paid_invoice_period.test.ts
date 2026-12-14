@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { MockDatabase } from "../data/mockData";
 import { MockTreatmentRepository } from "../repositories/mockRepositories";
 import { InvoiceStatus, TreatmentJobStatus } from "../types/domain";
-import { getOperationalMonthUtcRange } from "../utils/accrualPeriodFilter";
+import {
+  getAccrualPeriodUtcRange,
+  getOperationalMonthUtcRange
+} from "../utils/accrualPeriodFilter";
 
-describe("treatments with paid invoices in a selected month", () => {
+describe("treatments with paid invoices in a selected period", () => {
   beforeEach(() => {
     MockDatabase.resetInstance();
   });
@@ -140,5 +143,12 @@ describe("treatments with paid invoices in a selected month", () => {
       .listTreatmentsWithPaidInvoicesInPeriod(range.startInclusive, range.endExclusive);
 
     expect(treatments.map((treatment) => treatment.id)).toEqual(["job-march"]);
+
+    const dayRange = getAccrualPeriodUtcRange("DAY", "2026-03-01");
+    if (!dayRange) throw new Error("Expected valid day range.");
+    const dailyTreatments = await new MockTreatmentRepository()
+      .listTreatmentsWithPaidInvoicesInPeriod(dayRange.startInclusive, dayRange.endExclusive);
+
+    expect(dailyTreatments.map((treatment) => treatment.id)).toEqual(["job-march"]);
   });
 });
