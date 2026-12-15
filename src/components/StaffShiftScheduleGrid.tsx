@@ -172,15 +172,15 @@ export const StaffShiftScheduleGrid: React.FC<StaffShiftScheduleGridProps> = ({
   const weekRange = `${weekDays[0]?.shortDate || ""} - ${weekDays[6]?.shortDate || ""} ${weekMonday.getFullYear()}`;
 
   const visibleStaff = useMemo(() => staff
-    .filter((person) => (branchId === "ALL" || person.branchId === branchId) && isEligibleStaff(person))
+    .filter((person) => (isSuper || branchId === "ALL" || person.branchId === branchId) && isEligibleStaff(person))
     .filter((person) => person.fullName.toLowerCase().includes(search.trim().toLowerCase()))
     .sort((left, right) =>
       (left.branchId || "").localeCompare(right.branchId || "") ||
       left.fullName.localeCompare(right.fullName)
-    ), [staff, branchId, search]);
+    ), [staff, branchId, search, isSuper]);
   const eligibleStaffIds = useMemo(() => new Set(staff
-    .filter((person) => (branchId === "ALL" || person.branchId === branchId) && isEligibleStaff(person))
-    .map((person) => person.id)), [staff, branchId]);
+    .filter((person) => (isSuper || branchId === "ALL" || person.branchId === branchId) && isEligibleStaff(person))
+    .map((person) => person.id)), [staff, branchId, isSuper]);
 
   const assignmentLookup = useMemo(() => {
     const map = new Map<string, StaffShiftAssignment[]>();

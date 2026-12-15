@@ -87,6 +87,7 @@ import {
   ChartOfAccount,
   JournalEntry,
   Staff,
+  StaffInternshipAssignment,
   TreatmentPicStaffCandidate,
   Attendance,
   DoctorSchedule,
@@ -7717,6 +7718,77 @@ export class SupabaseStaffRepository implements StaffRepository {
     if (error) return handleSupabaseReadError("staff", error, null);
     if (!data) return null;
     return this.mapStaffFromDb(data);
+  }
+
+  private mapInternshipAssignmentFromDb(row: any): StaffInternshipAssignment {
+    return {
+      id: row.id,
+      staffId: row.staff_id,
+      branchId: row.branch_id,
+      startDate: row.start_date,
+      endDate: row.end_date,
+      notes: row.notes ?? null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  async getInternshipAssignments(
+    staffId?: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<StaffInternshipAssignment[]> {
+    ensureSupabaseConnected();
+    if (staffId && !isValidUUID(staffId)) {
+      if (useRepositoryTestFallbacks()) return [];
+      throw new Error("ID staff untuk penugasan magang tidak valid.");
+    }
+
+    let query = supabase
+      .from("staff_internship_assignments")
+      .select("*")
+      .order("start_date", { ascending: false });
+    if (staffId) query = query.eq("staff_id", staffId);
+    if (currentUserRole === UserRole.BRANCH_ADMIN && userBranchId) {
+      query = query.eq("branch_id", userBranchId);
+    }
+
+    const { data, error } = await query;
+    if (error) throw new Error(`Gagal memuat penugasan magang: ${error.message}`);
+    return (data || []).map((row: any) => this.mapInternshipAssignmentFromDb(row));
+  }
+
+  async saveInternshipAssignment(
+    assignment: Omit<StaffInternshipAssignment, "id" | "createdAt" | "updatedAt"> & { id?: string },
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<StaffInternshipAssignment> {
+    ensureSupabaseConnected();
+    if (!isValidUUID(assignment.staffId) || !isValidUUID(assignment.branchId)) {
+      throw new Error("Staff dan cabang untuk penugasan magang tidak valid.");
+    }
+    if (assignment.endDate < assignment.startDate) {
+      throw new Error("Tanggal akhir magang tidak boleh sebelum tanggal mulai.");
+    }
+    if (currentUserRole === UserRole.BRANCH_ADMIN && assignment.branchId !== userBranchId) {
+      throw new Error("Admin Cabang hanya dapat mengatur penugasan magang di cabangnya sendiri.");
+    }
+
+    const payload = {
+      staff_id: assignment.staffId,
+      branch_id: assignment.branchId,
+      start_date: assignment.startDate,
+      end_date: assignment.endDate,
+      notes: assignment.notes || null
+    };
+    const query = assignment.id && isValidUUID(assignment.id)
+      ? supabase.from("staff_internship_assignments").update(payload).eq("id", assignment.id)
+      : supabase.from("staff_internship_assignments").insert(payload);
+    const { data, error } = await query.select().single();
+    if (error || !data) {
+      throw new Error(`Gagal menyimpan penugasan magang: ${error?.message || "Data tidak ditemukan setelah disimpan."}`);
+    }
+    return this.mapInternshipAssignmentFromDb(data);
   }
 
   async createStaff(data: Omit<Staff, "id" | "createdAt" | "updatedAt"> & { id?: string }, currentUserRole?: UserRole, userBranchId?: string | null): Promise<Staff> {

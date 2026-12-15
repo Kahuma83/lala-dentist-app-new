@@ -370,6 +370,17 @@ export interface Staff {
   updatedAt: string;
 }
 
+export interface StaffInternshipAssignment {
+  id: string;
+  staffId: string;
+  branchId: string;
+  startDate: string;
+  endDate: string;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface TreatmentPicStaffCandidate {
   id: string;
   fullName: string;

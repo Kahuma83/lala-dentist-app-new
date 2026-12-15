@@ -36,6 +36,7 @@ import {
   PaymentMethod,
   PayrollStatus,
   Staff,
+  StaffInternshipAssignment,
   StaffPosition,
   EmploymentStatus,
   DoctorBranchAssignment,
@@ -3667,6 +3668,7 @@ export class MockDatabase {
   accounts = JSON.parse(JSON.stringify(MOCK_CHART_OF_ACCOUNTS));
   journals = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_JOURNAL_ENTRIES)) : [];
   staff = JSON.parse(JSON.stringify(MOCK_STAFF));
+  staffInternshipAssignments: StaffInternshipAssignment[] = [];
   doctorBranchAssignments = JSON.parse(JSON.stringify(MOCK_DOCTOR_BRANCH_ASSIGNMENTS));
   doctorSchedules = [...JSON.parse(JSON.stringify(MOCK_DOCTOR_SCHEDULES)), ...generateCurrentWeekDoctorSchedules()];
   workShifts = JSON.parse(JSON.stringify(MOCK_WORK_SHIFTS));
@@ -3827,6 +3829,9 @@ export class MockDatabase {
         }
         if (Array.isArray(stored.workShifts)) this.workShifts = stored.workShifts;
         if (Array.isArray(stored.staffShiftAssignments)) this.staffShiftAssignments = stored.staffShiftAssignments;
+        if (Array.isArray(stored.staffInternshipAssignments)) {
+          this.staffInternshipAssignments = stored.staffInternshipAssignments;
+        }
         if (Array.isArray(stored.staffShiftRotationTemplates)) this.staffShiftRotationTemplates = stored.staffShiftRotationTemplates;
         if (Array.isArray(stored.attendances)) this.attendances = stored.attendances;
         if (Array.isArray(stored.overtimes)) this.overtimes = stored.overtimes;
@@ -3880,6 +3885,7 @@ export class MockDatabase {
         doctorScheduleSeedVersion: currentWeekDoctorScheduleSeedVersion,
         workShifts: this.workShifts,
         staffShiftAssignments: this.staffShiftAssignments,
+        staffInternshipAssignments: this.staffInternshipAssignments,
         staffShiftRotationTemplates: this.staffShiftRotationTemplates,
         attendances: this.attendances,
         overtimes: this.overtimes,
@@ -3940,6 +3946,7 @@ export class MockDatabase {
     this.instance.doctorSchedules = JSON.parse(JSON.stringify(MOCK_DOCTOR_SCHEDULES));
     this.instance.workShifts = JSON.parse(JSON.stringify(MOCK_WORK_SHIFTS));
     this.instance.staffShiftAssignments = JSON.parse(JSON.stringify(MOCK_STAFF_SHIFT_ASSIGNMENTS));
+    this.instance.staffInternshipAssignments = [];
     this.instance.staffShiftRotationTemplates = [];
     this.instance.attendances = JSON.parse(JSON.stringify(MOCK_ATTENDANCES));
     this.instance.overtimes = [];

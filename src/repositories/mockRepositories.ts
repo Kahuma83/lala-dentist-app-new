@@ -56,6 +56,7 @@ import {
   getStoredBranchRMFormat
 } from "../utils/branchRMSettings";
 import { calculatePayrollTax } from "../utils/payrollTax";
+import { isStaffOnInternshipAssignment } from "../utils/staffInternshipEligibility";
 import {
   getOperationalDateString,
   isValidCalendarDateString,
@@ -92,6 +93,7 @@ import {
   BranchServiceTariff,
   DentalDoctor,
   Staff,
+  StaffInternshipAssignment,
   TreatmentPicStaffCandidate,
   StaffPosition,
   EmploymentStatus,
@@ -1438,6 +1440,70 @@ export class MockStaffRepository implements StaffRepository {
     return item ? { ...item } : null;
   }
 
+  async getInternshipAssignments(
+    staffId?: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<StaffInternshipAssignment[]> {
+    return db.staffInternshipAssignments
+      .filter((assignment) =>
+        (!staffId || assignment.staffId === staffId) &&
+        (currentUserRole !== UserRole.BRANCH_ADMIN || !userBranchId || assignment.branchId === userBranchId)
+      )
+      .map((assignment) => ({ ...assignment }));
+  }
+
+  async saveInternshipAssignment(
+    assignment: Omit<StaffInternshipAssignment, "id" | "createdAt" | "updatedAt"> & { id?: string },
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<StaffInternshipAssignment> {
+    const assignedStaff = db.staff.find((staff) => staff.id === assignment.staffId);
+    if (!assignedStaff) {
+      throw new Error("Staff untuk penugasan magang tidak ditemukan.");
+    }
+    if (currentUserRole === UserRole.BRANCH_ADMIN && assignment.branchId !== userBranchId) {
+      throw new Error("Admin Cabang hanya dapat mengatur penugasan magang di cabangnya sendiri.");
+    }
+    if (
+      currentUserRole === UserRole.BRANCH_ADMIN &&
+      assignedStaff.branchId !== assignment.branchId
+    ) {
+      throw new Error("Penugasan lintas cabang hanya dapat diatur oleh Super Admin.");
+    }
+    if (assignment.endDate < assignment.startDate) {
+      throw new Error("Tanggal akhir magang tidak boleh sebelum tanggal mulai.");
+    }
+    const conflictingAssignment = db.staffInternshipAssignments.find((item) =>
+      item.id !== assignment.id &&
+      item.staffId === assignment.staffId &&
+      item.startDate <= assignment.endDate &&
+      item.endDate >= assignment.startDate
+    );
+    if (conflictingAssignment) {
+      throw new Error("Periode magang staff ini bertumpang tindih dengan penugasan magang lain.");
+    }
+
+    const now = new Date().toISOString();
+    const existing = assignment.id
+      ? db.staffInternshipAssignments.find((item) => item.id === assignment.id)
+      : undefined;
+    const saved: StaffInternshipAssignment = {
+      ...assignment,
+      id: existing?.id || `internship-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+    if (existing) {
+      const index = db.staffInternshipAssignments.findIndex((item) => item.id === existing.id);
+      db.staffInternshipAssignments[index] = saved;
+    } else {
+      db.staffInternshipAssignments.push(saved);
+    }
+    db.saveToStorage();
+    return { ...saved };
+  }
+
   async createStaff(
     data: Omit<Staff, "id" | "createdAt" | "updatedAt"> & { id?: string },
     currentUserRole?: UserRole,
@@ -2142,6 +2208,19 @@ export class MockBookingRepository implements BookingRepository {
       : undefined;
     if (referringStaffId && !targetStaff) {
       throw new Error("Penerima referral harus Admin Cabang atau Asisten yang masih aktif.");
+    }
+    if (
+      targetStaff &&
+      isStaffOnInternshipAssignment(
+        db.staffInternshipAssignments,
+        targetStaff.id,
+        booking.branchId,
+        booking.createdAt
+          ? getOperationalDateString(booking.createdAt)
+          : getOperationalDateString(booking.bookingDateTime)
+      )
+    ) {
+      throw new Error("Staff yang sedang magang di cabang ini tidak berhak menerima insentif referral.");
     }
 
     const visitIds = new Set(db.visits.filter((visit) => visit.bookingId === bookingId).map((visit) => visit.id));
@@ -5829,6 +5908,16 @@ export class MockCompensationRepository implements CompensationRepository {
       if (
         referringStaff?.active &&
         (referringStaff.position === StaffPosition.BRANCH_ADMIN || referringStaff.position === StaffPosition.ASSISTANT) &&
+        !isStaffOnInternshipAssignment(
+          db.staffInternshipAssignments,
+          referringStaff.id,
+          job.branchId,
+          booking?.createdAt
+            ? getOperationalDateString(booking.createdAt)
+            : booking?.bookingDateTime
+              ? getOperationalDateString(booking.bookingDateTime)
+              : treatmentDate
+        ) &&
         !referralExists
       ) {
         const referralCandidate = visitJobs
@@ -8716,6 +8805,12 @@ export class MockOvertimeRepository implements OvertimeRepository {
 
     const staff = db.staff.find(s => s.id === attendance.staffId);
     if (!staff || ![StaffPosition.BRANCH_ADMIN, StaffPosition.ASSISTANT].includes(staff.position)) return null;
+    if (isStaffOnInternshipAssignment(
+      db.staffInternshipAssignments,
+      attendance.staffId,
+      attendance.branchId,
+      attendance.date
+    )) return null;
     const doctor = db.doctors.find(d => d.staffId === attendance.staffId || d.id === attendance.staffId);
     if (doctor) {
       return null;
@@ -8784,6 +8879,14 @@ export class MockOvertimeRepository implements OvertimeRepository {
     if (!overtimeStaff || ![StaffPosition.BRANCH_ADMIN, StaffPosition.ASSISTANT].includes(overtimeStaff.position)) {
       throw new Error("Lembur hanya berlaku untuk Asisten Dokter dan Admin Cabang.");
     }
+    if (isStaffOnInternshipAssignment(
+      db.staffInternshipAssignments,
+      record.staffId,
+      record.branchId,
+      record.date
+    )) {
+      throw new Error("Staff yang sedang magang di cabang ini tidak berhak mengajukan lembur.");
+    }
     if (currentUserRole === UserRole.BRANCH_ADMIN && userBranchId && record.branchId !== userBranchId) {
       throw new Error("Akses ditolak: Branch Admin hanya dapat submit overtime cabang sendiri");
     }
@@ -8817,6 +8920,14 @@ export class MockOvertimeRepository implements OvertimeRepository {
     const overtimeStaff = db.staff.find((staff) => staff.id === record.staffId);
     if (!overtimeStaff || ![StaffPosition.BRANCH_ADMIN, StaffPosition.ASSISTANT].includes(overtimeStaff.position)) {
       throw new Error("Lembur hanya dapat disetujui untuk Asisten Dokter dan Admin Cabang.");
+    }
+    if (isStaffOnInternshipAssignment(
+      db.staffInternshipAssignments,
+      record.staffId,
+      record.branchId,
+      record.date
+    )) {
+      throw new Error("Staff yang sedang magang di cabang ini tidak berhak menerima lembur.");
     }
     if (record.status !== OvertimeStatus.SUBMITTED) {
       throw new Error(`Overtime record dengan status ${record.status} tidak dapat diapprove (harus SUBMITTED)`);

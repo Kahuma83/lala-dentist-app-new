@@ -32,6 +32,7 @@ import {
   BranchServiceTariff,
   DentalDoctor,
   Staff,
+  StaffInternshipAssignment,
   TreatmentPicStaffCandidate,
   StaffPosition,
   EmploymentStatus,
@@ -213,6 +214,16 @@ export interface StaffRepository {
   getTreatmentPicStaffCandidates(): Promise<TreatmentPicStaffCandidate[]>;
   getStaffById(id: string): Promise<Staff | null>;
   getStaffByEmployeeCode(employeeCode: string): Promise<Staff | null>;
+  getInternshipAssignments(
+    staffId?: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<StaffInternshipAssignment[]>;
+  saveInternshipAssignment(
+    data: Omit<StaffInternshipAssignment, "id" | "createdAt" | "updatedAt"> & { id?: string },
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<StaffInternshipAssignment>;
   createStaff(
     data: Omit<Staff, "id" | "createdAt" | "updatedAt"> & { id?: string },
     currentUserRole?: UserRole,
