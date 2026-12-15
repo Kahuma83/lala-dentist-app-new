@@ -776,8 +776,6 @@ export function AttendancePortal() {
         if (scheduleError) throw new Error(`Gagal membaca jadwal dokter hari ini: ${scheduleError.message}`);
         branchIds = Array.from(new Set((schedules || []).map((schedule) => schedule.branch_id)));
       }
-    } else if (context.role === "BRANCH_ADMIN") {
-      if (context.branchId) branchIds = [context.branchId];
     } else {
       const { data: assignments, error: assignmentError } = await supabase
         .from("staff_shift_assignments")
