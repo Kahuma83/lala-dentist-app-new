@@ -902,9 +902,9 @@ export const Invoices: React.FC = () => {
       <section className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h2 className="text-sm font-bold text-amber-900">Tindakan Selesai — Siap Ditagihkan</h2>
+              <h2 className="text-sm font-bold text-amber-900">Tindakan Selesai / Menunggu Lab — Siap Ditagihkan</h2>
               <p className="text-xs text-amber-800 mt-1">
-                Admin dapat membuat invoice untuk tindakan selesai yang menunggu tagihan. Rencana yang dibatalkan tidak ditagihkan.
+                Harga final yang disepakati pasien sebelum status Menunggu Lab menjadi dasar invoice. Admin dapat membuat invoice dan menerima DP selama menunggu hasil lab; rencana yang dibatalkan tidak ditagihkan.
               </p>
             </div>
             {previousMonthReadyVisits.length > 0 && (

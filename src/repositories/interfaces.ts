@@ -774,6 +774,7 @@ export interface TreatmentRepository {
   ): Promise<TreatmentJob>;
   markTreatmentWaitingForLab(
     id: string,
+    finalPriceData: { finalPriceSnapshot: number; patientApprovalConfirmed: boolean },
     currentUserRole?: UserRole,
     userBranchId?: string | null,
     currentUserId?: string | null,

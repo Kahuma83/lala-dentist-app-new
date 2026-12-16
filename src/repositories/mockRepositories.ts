@@ -4482,6 +4482,7 @@ export class MockTreatmentRepository implements TreatmentRepository {
 
   async markTreatmentWaitingForLab(
     id: string,
+    finalPriceData: { finalPriceSnapshot: number; patientApprovalConfirmed: boolean },
     currentUserRole?: UserRole,
     userBranchId?: string | null,
     currentUserId?: string | null,
@@ -4506,10 +4507,28 @@ export class MockTreatmentRepository implements TreatmentRepository {
     if (currentUserRole === UserRole.DOCTOR_ASSISTANT && userBranchId !== job.branchId) {
       throw new Error("Asisten tidak memiliki izin tindakan di cabang ini.");
     }
+    if (finalPriceData.patientApprovalConfirmed !== true) {
+      throw new Error("Konfirmasi bahwa pasien menyetujui harga final sebelum tindakan wajib dicatat.");
+    }
+    if (!Number.isSafeInteger(finalPriceData.finalPriceSnapshot)
+      || finalPriceData.finalPriceSnapshot < 0
+      || finalPriceData.finalPriceSnapshot > Number.MAX_SAFE_INTEGER) {
+      throw new Error("Harga final harus berupa angka Rupiah bulat dan tidak boleh negatif.");
+    }
 
     const now = AppClock.nowISO();
+    const previousPrice = job.priceSnapshot;
+    job.priceSnapshot = finalPriceData.finalPriceSnapshot;
     job.status = TreatmentJobStatus.MENUNGGU_LAB;
     job.updatedAt = now;
+    await new MockTreatmentActivityRepository().addActivity({
+      treatmentId: job.id,
+      actorId: actorData?.actorId || currentUserId || job.doctorId || "actor-system",
+      actorRole: actorData?.actorRole || currentUserRole || UserRole.DOCTOR,
+      actorNameSnapshot: actorData?.actorNameSnapshot || job.doctorNameSnapshot,
+      activityType: TreatmentActivityType.OTHER,
+      notes: `Harga final Rp ${finalPriceData.finalPriceSnapshot.toLocaleString("id-ID")} disepakati pasien sebelum tindakan menunggu lab${previousPrice == null ? "" : ` (estimasi sebelumnya Rp ${previousPrice.toLocaleString("id-ID")})`}.`
+    }, currentUserRole, userBranchId, currentUserId);
     await new MockTreatmentActivityRepository().addActivity({
       treatmentId: job.id,
       actorId: actorData?.actorId || currentUserId || job.doctorId || "actor-system",
@@ -4648,6 +4667,9 @@ export class MockTreatmentRepository implements TreatmentRepository {
       : null;
     if (job.status !== TreatmentJobStatus.DALAM_PROSES && !waitingLabOrder) {
       throw new Error("Tindakan Menunggu Lab baru dapat diselesaikan setelah order diterima dan nota lab dicatat.");
+    }
+    if (completionData && job.status === TreatmentJobStatus.MENUNGGU_LAB) {
+      throw new Error("Harga final sudah disepakati sebelum Menunggu Lab dan tidak dapat diubah saat penyelesaian.");
     }
     if (!job.startedAt) {
       throw new Error("Treatment tidak dapat diselesaikan tanpa startedAt");

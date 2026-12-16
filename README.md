@@ -26,6 +26,8 @@ Agar Super Admin dapat memuat assignment PIC yang sudah tersimpan, terapkan juga
 
 Sebelum deploy input harga final tindakan dokter eksternal, cadangkan database dan terapkan `supabase/manual-migrations/20270317000000_external_treatment_final_price.sql` melalui SQL Editor. Migration ini mempertahankan akses Dokter yang ditugaskan serta mengizinkan Super Admin dan Asisten Cabang yang berwenang mencatat harga final tindakan eksternal; persetujuan pasien wajib dicatat dan akses Asisten dibatasi ke cabangnya.
 
+Sebelum deploy alur harga final tindakan Menunggu Lab, pastikan RPC alur permintaan order lab Dokter sudah tersedia, cadangkan database, lalu terapkan `supabase/manual-migrations/20270322000000_treatment_waiting_lab_final_price.sql` melalui SQL Editor. RPC ini mencatat harga final dan status Menunggu Lab secara atomik setelah persetujuan pasien dikonfirmasi; Dokter tetap mencatat harga final saat menyelesaikan tindakan biasa, dan harga Menunggu Lab tidak dapat diubah saat penyelesaian.
+
 Sebelum deploy penetapan PIC untuk tindakan dokter eksternal, cadangkan database dan terapkan `supabase/manual-migrations/20270318000000_external_treatment_pic_assignment.sql` melalui SQL Editor. Super Admin dan Asisten Cabang hanya dapat menetapkan PIC pada kunjungan dokter eksternal; akses Asisten tetap terbatas ke cabangnya.
 
 Sebelum deploy koreksi order laboratorium yang terlambat, cadangkan database dan terapkan `supabase/manual-migrations/20270318000000_super_admin_late_lab_order_correction.sql` melalui SQL Editor. Migration mempertahankan syarat permintaan Dokter untuk order biasa dan hanya mengizinkan tindakan selesai melalui RPC Super Admin dengan audit yang cocok. Jangan deploy UI koreksi sebelum migration berhasil dijalankan dan diverifikasi.

@@ -154,6 +154,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [completingTreatment, setCompletingTreatment] = useState(false);
   const [treatmentAwaitingLab, setTreatmentAwaitingLab] = useState<TreatmentJob | null>(null);
+  const [waitingLabFinalPrice, setWaitingLabFinalPrice] = useState("");
+  const [waitingLabPatientApprovalConfirmed, setWaitingLabPatientApprovalConfirmed] = useState(false);
   const [approvedRecipeMaterials, setApprovedRecipeMaterials] = useState<InventoryRecipeLine[] | null>(null);
   const canManageTreatment = currentUser?.role === UserRole.DOCTOR
     || currentUser?.role === UserRole.DOCTOR_ASSISTANT;
@@ -182,12 +184,13 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
     || (Boolean(treatment.externalDoctorId)
       && (currentUser?.role === UserRole.DOCTOR_ASSISTANT || currentUser?.role === UserRole.SUPER_ADMIN));
   const canRecordFinalTreatmentPrice = (treatment: TreatmentJob) =>
-    treatment.externalDoctorId
+    treatment.status === TreatmentJobStatus.DALAM_PROSES
+    && (treatment.externalDoctorId
       ? canFinalizeTreatment(treatment)
         || currentUser?.role === UserRole.SUPER_ADMIN
         || (currentUser?.role === UserRole.DOCTOR_ASSISTANT
           && isBranchMatch(currentUser.assignedBranchId, treatment.branchId, branches))
-      : canFinalizeTreatment(treatment);
+      : canFinalizeTreatment(treatment));
   const canAssignVisitPic = (visitTreatments: TreatmentJob[]) => {
     if (currentUser?.role === UserRole.DOCTOR) return true;
     const externalTreatment = visitTreatments.find((treatment) => treatment.externalDoctorId);
@@ -845,6 +848,18 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       || !canCompleteTreatment(treatment)
       || submitting
     ) return;
+    const finalPriceSnapshot = Number(waitingLabFinalPrice);
+    if (waitingLabFinalPrice.trim() === ""
+      || !Number.isSafeInteger(finalPriceSnapshot)
+      || finalPriceSnapshot < 0
+      || finalPriceSnapshot > Number.MAX_SAFE_INTEGER) {
+      setError("Masukkan harga final tindakan dalam Rupiah bulat dan tidak boleh negatif.");
+      return;
+    }
+    if (!waitingLabPatientApprovalConfirmed) {
+      setError("Konfirmasi bahwa pasien telah menyetujui harga final sebelum tindakan menunggu lab.");
+      return;
+    }
     if (!queueItems.some((item) =>
       item.visitId === treatment.visitId && item.status === "IN_CONSULTATION"
     )) {
@@ -876,6 +891,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       }
       const waitingTreatment = await treatmentRepo.markTreatmentWaitingForLab(
         treatment.id,
+        { finalPriceSnapshot, patientApprovalConfirmed: true },
         currentUser.role,
         currentUser.assignedBranchId,
         currentUser.role === UserRole.DOCTOR ? currentUser.doctorId : currentUser.id,
@@ -916,8 +932,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       }
 
       const message = allPlansClosed
-        ? "Sesi ditutup dan tindakan menunggu lab. Dokter dapat memanggil pasien berikutnya; tindakan ini belum dapat ditagihkan."
-        : "Tindakan menunggu lab. Selesaikan tindakan lain pada kunjungan ini sebelum memanggil pasien berikutnya.";
+        ? "Sesi ditutup dan tindakan menunggu lab. Admin dapat membuat invoice dan menerima DP selama menunggu hasil."
+        : "Tindakan menunggu lab dengan harga final yang telah disetujui. Selesaikan tindakan lain pada kunjungan ini sebelum memanggil pasien berikutnya.";
       setSuccessMsg(message);
       await loadData();
       if (allPlansClosed) onVisitFinished?.(message);
@@ -2119,6 +2135,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                       <span className="text-[10px] font-medium text-slate-500">
                                         {treatment.status === TreatmentJobStatus.SELESAI
                                           || treatment.status === TreatmentJobStatus.DISERAHKAN
+                                          || treatment.status === TreatmentJobStatus.MENUNGGU_LAB
                                           ? "Harga final"
                                           : "Estimasi"}: Rp {treatment.priceSnapshot.toLocaleString("id-ID")}
                                       </span>
@@ -2970,7 +2987,12 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                     </p>
                     <button
                       type="button"
-                      onClick={() => setTreatmentAwaitingLab(selectedTreatment)}
+                      onClick={() => {
+                        setError(null);
+                        setWaitingLabFinalPrice(String(selectedTreatment.priceSnapshot ?? ""));
+                        setWaitingLabPatientApprovalConfirmed(false);
+                        setTreatmentAwaitingLab(selectedTreatment);
+                      }}
                       disabled={submitting || processingVisitId === selectedTreatment.visitId}
                       className="mt-2 rounded-lg border border-violet-300 bg-white px-3 py-2 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
                     >
@@ -3314,18 +3336,45 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
             </header>
             <div className="space-y-3 p-5 text-xs leading-relaxed text-slate-700">
               <p>
-                Tindakan {treatmentAwaitingLab.serviceNameSnapshot} belum selesai secara klinis. Tagihan mengikuti
-                harga tindakan yang telah disetujui. Kunjungan ditutup setelah tindakan lain selesai agar dokter dapat melanjutkan antrean.
+                Sebelum menandai {treatmentAwaitingLab.serviceNameSnapshot} menunggu lab, sepakati harga final tindakan ini dengan pasien. Harga tersebut menjadi dasar invoice dan dapat dibayar DP saat menunggu hasil lab.
               </p>
+              <label className="block text-xs font-semibold text-slate-700">
+                Harga final yang disetujui pasien (Rp)
+                <input
+                  type="number"
+                  min="0"
+                  max={Number.MAX_SAFE_INTEGER}
+                  step="1"
+                  value={waitingLabFinalPrice}
+                  onChange={(event) => {
+                    setWaitingLabFinalPrice(event.target.value);
+                    setWaitingLabPatientApprovalConfirmed(false);
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white p-2.5 text-sm text-slate-800 focus:ring-2 focus:ring-violet-500"
+                  required
+                />
+              </label>
+              <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={waitingLabPatientApprovalConfirmed}
+                  onChange={(event) => setWaitingLabPatientApprovalConfirmed(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-violet-700 focus:ring-violet-500"
+                />
+                <span>Saya mengonfirmasi harga final telah dijelaskan dan disetujui pasien sebelum tindakan dilanjutkan ke laboratorium.</span>
+              </label>
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
-                Permintaan order akan dikirim ke Admin Cabang. Admin membuat order setelah status tindakan menjadi Menunggu Lab.
+                Permintaan order akan dikirim ke Admin Cabang setelah harga final disepakati. Status tindakan tetap Menunggu Lab sampai nota laboratorium dicatat.
               </p>
               {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-700">{error}</div>}
             </div>
             <footer className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3">
               <button
                 type="button"
-                onClick={() => setTreatmentAwaitingLab(null)}
+                onClick={() => {
+                  setError(null);
+                  setTreatmentAwaitingLab(null);
+                }}
                 disabled={submitting}
                 className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700"
               >
@@ -3334,7 +3383,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
               <button
                 type="button"
                 onClick={() => void handleMarkTreatmentWaitingForLab(treatmentAwaitingLab)}
-                disabled={submitting}
+                disabled={submitting || !waitingLabPatientApprovalConfirmed}
                 className="rounded-lg bg-violet-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
               >
                 {submitting ? "Menyimpan..." : "Ya, Menunggu Lab"}
