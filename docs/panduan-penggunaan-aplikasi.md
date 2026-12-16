@@ -320,6 +320,9 @@ Super Admin memiliki menu lintas cabang. Sebelum menyimpan atau memproses transa
 
 - Kelola data Dokter, pegawai, cabang, layanan, tarif, jadwal, dan pengaturan klinik sesuai kewenangan.
 - Pastikan pegawai ditempatkan di cabang dan jabatan yang benar sebelum membuat akun masuk.
+- Untuk pegawai magang baru, aktifkan **Staff baru ini berstatus magang** dan isi cabang serta tanggal mulai/selesai. Untuk pegawai tetap yang magang di cabang lain, buka data staff tersebut lalu tambahkan **Penugasan Magang** pada cabang dan periode tujuan; profil dan cabang utama staff tetap dipertahankan.
+- Selama penugasan magang, staff tidak memperoleh insentif referral maupun lembur di cabang tersebut. Untuk staff tetap yang magang lintas cabang, gaji cabang utama tetap berjalan; atur nominal kompensasi magang sebagai aturan **Gaji Pokok** untuk staff, cabang tujuan, dan periode penugasan di **Kompensasi**. Payroll cabang tujuan dibuat terpisah dari payroll cabang utama.
+- Setelah penugasan dibuat, atur shift staff di cabang tujuan. Pegawai dapat melakukan absensi di cabang tersebut melalui Portal Pegawai selama penugasan magang dan jadwal shift masih berlaku.
 - Saat mengubah jadwal atau shift, periksa tanggal, cabang, jam, serta pegawai yang ditugaskan.
 - Tinjau permohonan cuti/izin dan lembur yang memerlukan keputusan Super Admin sebelum disetujui atau ditolak.
 - Untuk penggantian Dokter di beberapa cabang, proses pengajuan tiap cabang secara terpisah. Pada pengajuan Dokter, Super Admin dapat memilih Dokter eksternal untuk cabang terkait, termasuk mengganti pilihan internal pemohon bila Dokter tersebut tidak dapat bertugas. Pilihan eksternal berlaku untuk semua tanggal dalam rentang pengajuan; ajukan rentang terpisah jika dokter pengganti berbeda per hari. Pilihan internal yang tetap digunakan harus disetujui Dokter tersebut.

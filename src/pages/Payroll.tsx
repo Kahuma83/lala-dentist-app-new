@@ -13,6 +13,7 @@ import {
   DentalDoctor,
   DentalBranch,
   DoctorBranchAssignment,
+  StaffInternshipAssignment,
   StaffCompensationRule,
   ClinicBranding
 } from "../types/domain";
@@ -62,6 +63,16 @@ function isDoctorAssignmentActiveForPeriod(
     (!assignment.endDate || assignment.endDate >= periodStart);
 }
 
+function isInternshipAssignmentActiveForPeriod(
+  assignment: StaffInternshipAssignment,
+  month: number,
+  year: number
+): boolean {
+  const periodStart = `${year}-${String(month).padStart(2, "0")}-01`;
+  const periodEnd = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  return assignment.startDate <= periodEnd && assignment.endDate >= periodStart;
+}
+
 export const Payroll: React.FC = () => {
   const {
     currentUser,
@@ -84,6 +95,7 @@ export const Payroll: React.FC = () => {
   const [staffList, setStaffList] = useState<Staff[]>([]);
   const [branches, setBranches] = useState<DentalBranch[]>([]);
   const [doctorAssignments, setDoctorAssignments] = useState<DoctorBranchAssignment[]>([]);
+  const [internshipAssignments, setInternshipAssignments] = useState<StaffInternshipAssignment[]>([]);
   const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [branding, setBranding] = useState<ClinicBranding>(DEFAULT_CLINIC_BRANDING);
   const [loading, setLoading] = useState(true);
@@ -132,7 +144,7 @@ export const Payroll: React.FC = () => {
     setLoadError(null);
     setPayrollCleanupNotice(null);
     try {
-      const [periodPayrolls, allPayrolls, dList, sList, bList, jList, brand, assignments] = await Promise.all([
+      const [periodPayrolls, allPayrolls, dList, sList, bList, jList, brand, assignments, internshipAssignmentList] = await Promise.all([
         payrollRepo.getPayrolls(selectedMonth, selectedYear),
         currentUser?.role === UserRole.SUPER_ADMIN ? payrollRepo.getPayrolls() : Promise.resolve([]),
         doctorRepo.getDoctors(),
@@ -144,7 +156,8 @@ export const Payroll: React.FC = () => {
             : undefined
         ),
         configRepo.getClinicBranding().catch(() => DEFAULT_CLINIC_BRANDING),
-        doctorRepo.getDoctorBranchAssignments()
+        doctorRepo.getDoctorBranchAssignments(),
+        staffRepo.getInternshipAssignments(undefined, currentUser?.role, currentUser?.branchId)
       ]);
       const deletedPayrollIds = new Set<string>();
       const cleanupFailures: string[] = [];
@@ -170,6 +183,7 @@ export const Payroll: React.FC = () => {
       setStaffList(sList);
       setBranches(bList);
       setDoctorAssignments(assignments);
+      setInternshipAssignments(internshipAssignmentList);
       setJournals(jList);
       if (brand) setBranding(brand);
       if (deletedPayrollIds.size > 0) {
@@ -221,6 +235,16 @@ export const Payroll: React.FC = () => {
       staffList
         .filter((staff) => staff.active && isPayrollBranchActive(staff.branchId, branches))
         .forEach((staff) => addRecipient(staff.id, staff.branchId || null));
+      internshipAssignments.forEach((assignment) => {
+        const assignedStaff = staffList.find((staff) => staff.id === assignment.staffId);
+        if (
+          assignedStaff?.active &&
+          isInternshipAssignmentActiveForPeriod(assignment, selectedMonth, selectedYear) &&
+          isPayrollBranchActive(assignment.branchId, branches)
+        ) {
+          addRecipient(assignment.staffId, assignment.branchId);
+        }
+      });
       doctors.filter((doctor) => doctor.active && doctor.isActive).forEach((doctor) => {
         const candidateBranchIds = new Set(
           doctorAssignments
@@ -290,6 +314,7 @@ export const Payroll: React.FC = () => {
     payrolls,
     staffList,
     doctors,
+    internshipAssignments,
     doctorAssignments,
     branches,
     preparationRetry
@@ -408,11 +433,20 @@ export const Payroll: React.FC = () => {
     const doctor = doctors.find((item) => item.id === genStaffId || item.staffId === genStaffId);
     if (!doctor) {
       const staff = staffList.find((item) => item.id === genStaffId || item.userAccountId === genStaffId);
+      const assignedBranchIds = new Set(
+        internshipAssignments
+          .filter((assignment) =>
+            assignment.staffId === staff?.id &&
+            isInternshipAssignmentActiveForPeriod(assignment, selectedMonth, selectedYear)
+          )
+          .map((assignment) => assignment.branchId)
+      );
+      if (staff?.branchId) assignedBranchIds.add(staff.branchId);
       return branches.filter((branch) => {
         if (!isPayrollBranchActive(branch.id, branches)) return false;
         return currentUser?.role === UserRole.BRANCH_ADMIN
-          ? branch.id === currentUser.branchId
-          : !staff?.branchId || branch.id === staff.branchId;
+          ? branch.id === currentUser.branchId && assignedBranchIds.has(branch.id)
+          : assignedBranchIds.has(branch.id);
       });
     }
 
@@ -437,7 +471,7 @@ export const Payroll: React.FC = () => {
     return branches.filter((branch) =>
       isPayrollBranchActive(branch.id, branches) && assignedIds.has(branch.id)
     );
-  }, [doctors, doctorAssignments, branches, genStaffId, staffList, currentUser, selectedMonth, selectedYear]);
+  }, [doctors, doctorAssignments, internshipAssignments, branches, genStaffId, staffList, currentUser, selectedMonth, selectedYear]);
 
   const handleSelectStaffForPayroll = async (staffId: string) => {
     setGenStaffId(staffId);

@@ -16,6 +16,7 @@ import {
   MasterService,
   DentalBranch,
   DoctorBranchAssignment,
+  StaffInternshipAssignment,
   TreatmentJob,
   TreatmentJobStatus
 } from "../types/domain";
@@ -115,6 +116,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   const [services, setServices] = useState<MasterService[]>([]);
   const [branches, setBranches] = useState<DentalBranch[]>([]);
   const [doctorAssignments, setDoctorAssignments] = useState<DoctorBranchAssignment[]>([]);
+  const [internshipAssignments, setInternshipAssignments] = useState<StaffInternshipAssignment[]>([]);
   const [selectedBranchId, setSelectedBranchId] = useState("");
   const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -223,7 +225,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       if (isEmployeePortal && !employeeStaffId) {
         throw new Error("Akun pegawai belum terhubung dengan data staf.");
       }
-      const [rList, aList, dList, sList, srvList, bList, jList, assignmentList, referralRateList, assistantTreatmentRateList, adjustmentList] = await Promise.all([
+      const [rList, aList, dList, sList, srvList, bList, jList, assignmentList, internshipAssignmentList, referralRateList, assistantTreatmentRateList, adjustmentList] = await Promise.all([
         isEmployeePortal ? Promise.resolve([]) : compRepo.getCompensationRules(),
         compRepo.getCompensationAccruals(employeeStaffId),
         isEmployeePortal ? Promise.resolve([]) : doctorRepo.getDoctors(),
@@ -238,6 +240,9 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
               : undefined
           ),
         isEmployeePortal ? Promise.resolve([]) : doctorRepo.getDoctorBranchAssignments(),
+        isEmployeePortal
+          ? Promise.resolve([])
+          : staffRepo.getInternshipAssignments(undefined, currentUser?.role, currentUser?.branchId),
         currentUser?.role === UserRole.SUPER_ADMIN
           ? compRepo.getReferralIncentiveRates()
           : Promise.resolve([]),
@@ -316,6 +321,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       setServices(srvList);
       setBranches(bList);
       setDoctorAssignments(assignmentList);
+      setInternshipAssignments(internshipAssignmentList);
       setJournals(jList);
     } catch (err) {
       console.error("Error loading compensation data:", err);
@@ -407,7 +413,13 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
     const branchId = currentUser?.role === UserRole.BRANCH_ADMIN
       ? currentUser.branchId
       : selectedBranchId;
-    const filteredStaff = staffList.filter((staff) => !branchId || staff.branchId === branchId);
+    const filteredStaff = staffList.filter((staff) =>
+      !branchId ||
+      staff.branchId === branchId ||
+      internshipAssignments.some((assignment) =>
+        assignment.staffId === staff.id && assignment.branchId === branchId
+      )
+    );
     const doctorsAssignedToBranch = new Set(
       doctorAssignments
         .filter((assignment) =>
@@ -429,7 +441,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       otherStaff: filteredStaff.filter((s) => s.position === StaffPosition.OTHER),
       doctors: filteredDoctors
     };
-  }, [staffList, doctors, currentUser, doctorAssignments, selectedBranchId]);
+  }, [staffList, doctors, currentUser, doctorAssignments, internshipAssignments, selectedBranchId]);
 
   const handleCreateRule = async (e: React.FormEvent) => {
     e.preventDefault();

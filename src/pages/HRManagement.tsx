@@ -25,6 +25,7 @@ import {
   ScheduleStatus,
   DentalDoctor,
   Staff,
+  StaffInternshipAssignment,
   DoctorSchedule,
   WorkShift,
   StaffShiftAssignment,
@@ -663,6 +664,17 @@ export const HRManagement: React.FC = () => {
     accountPassword: "",
     accountRole: UserRole.DOCTOR_ASSISTANT
   });
+  const [internshipAssignments, setInternshipAssignments] = useState<StaffInternshipAssignment[]>([]);
+  const [isLoadingInternshipAssignments, setIsLoadingInternshipAssignments] = useState(false);
+  const [isSavingInternshipAssignment, setIsSavingInternshipAssignment] = useState(false);
+  const [createInternshipForNewStaff, setCreateInternshipForNewStaff] = useState(false);
+  const [internshipForm, setInternshipForm] = useState({
+    id: "",
+    branchId: userBranchId || branches[0]?.id || "",
+    startDate: new Date().toISOString().slice(0, 10),
+    endDate: "",
+    notes: ""
+  });
 
   const generateUniqueStaffCode = (existingStaff: Staff[] = staff): string => {
     const used = new Set(existingStaff.map((item) => item.employeeCode?.trim().toUpperCase()).filter(Boolean) as string[]);
@@ -678,6 +690,16 @@ export const HRManagement: React.FC = () => {
   };
 
   const handleOpenStaffModal = (s?: Staff) => {
+    setInternshipAssignments([]);
+    setIsLoadingInternshipAssignments(false);
+    setCreateInternshipForNewStaff(false);
+    setInternshipForm({
+      id: "",
+      branchId: s?.branchId || userBranchId || branches[0]?.id || "",
+      startDate: new Date().toISOString().slice(0, 10),
+      endDate: "",
+      notes: ""
+    });
     if (s) {
       setEditingStaff(s);
       setStaffForm({
@@ -705,6 +727,13 @@ export const HRManagement: React.FC = () => {
           ? UserRole.OB
           : UserRole.DOCTOR_ASSISTANT
       });
+      setIsLoadingInternshipAssignments(true);
+      void staffRepo.getInternshipAssignments(s.id, currentUser?.role, currentUser?.assignedBranchId)
+        .then(setInternshipAssignments)
+        .catch((error: unknown) => showError(
+          error instanceof Error ? error.message : "Gagal memuat penugasan magang."
+        ))
+        .finally(() => setIsLoadingInternshipAssignments(false));
     } else {
       setEditingStaff(null);
       setStaffForm({
@@ -728,6 +757,46 @@ export const HRManagement: React.FC = () => {
       });
     }
     setIsStaffModalOpen(true);
+  };
+
+  const handleSaveInternshipAssignment = async () => {
+    if (!editingStaff) return;
+    if (!internshipForm.branchId || !internshipForm.startDate || !internshipForm.endDate) {
+      showError("Cabang, tanggal mulai, dan tanggal selesai magang wajib diisi.");
+      return;
+    }
+    if (internshipForm.endDate < internshipForm.startDate) {
+      showError("Tanggal selesai magang tidak boleh sebelum tanggal mulai.");
+      return;
+    }
+
+    setIsSavingInternshipAssignment(true);
+    try {
+      const saved = await staffRepo.saveInternshipAssignment({
+        ...(internshipForm.id ? { id: internshipForm.id } : {}),
+        staffId: editingStaff.id,
+        branchId: internshipForm.branchId,
+        startDate: internshipForm.startDate,
+        endDate: internshipForm.endDate,
+        notes: internshipForm.notes.trim() || null
+      }, currentUser?.role, currentUser?.assignedBranchId);
+      setInternshipAssignments((items) => [
+        saved,
+        ...items.filter((item) => item.id !== saved.id)
+      ].sort((left, right) => right.startDate.localeCompare(left.startDate)));
+      setInternshipForm({
+        id: "",
+        branchId: editingStaff.branchId || userBranchId || branches[0]?.id || "",
+        startDate: new Date().toISOString().slice(0, 10),
+        endDate: "",
+        notes: ""
+      });
+      showSuccess("Penugasan magang berhasil disimpan. Referral dan lembur dinonaktifkan di cabang tersebut selama periode ini.");
+    } catch (error: unknown) {
+      showError(error instanceof Error ? error.message : "Gagal menyimpan penugasan magang.");
+    } finally {
+      setIsSavingInternshipAssignment(false);
+    }
   };
 
   // Staff Deletion & Schedule/Shift Confirmation States
@@ -804,24 +873,57 @@ export const HRManagement: React.FC = () => {
         bankAccountNumber: staffForm.bankAccountNumber,
         bankAccountHolder: staffForm.bankAccountHolder
       };
+      let savedStaff: Staff;
       if (editingStaff) {
-        await staffRepo.updateStaff(
+        savedStaff = await staffRepo.updateStaff(
           editingStaff.id,
           staffData,
           currentUser?.role,
           currentUser?.assignedBranchId
         );
       } else {
-        await staffRepo.createStaff(
+        savedStaff = await staffRepo.createStaff(
           staffData,
           currentUser?.role,
           currentUser?.assignedBranchId
         );
+        if (createInternshipForNewStaff) {
+          setEditingStaff(savedStaff);
+          if (!internshipForm.branchId || !internshipForm.startDate || !internshipForm.endDate) {
+            showError("Staff berhasil dibuat, tetapi data penugasan magang belum lengkap. Lengkapi cabang dan tanggal magang.");
+            await refreshData();
+            return;
+          }
+          if (internshipForm.endDate < internshipForm.startDate) {
+            showError("Staff berhasil dibuat, tetapi tanggal selesai magang tidak boleh sebelum tanggal mulai.");
+            await refreshData();
+            return;
+          }
+          try {
+            const savedAssignment = await staffRepo.saveInternshipAssignment({
+              staffId: savedStaff.id,
+              branchId: internshipForm.branchId,
+              startDate: internshipForm.startDate,
+              endDate: internshipForm.endDate,
+              notes: internshipForm.notes.trim() || null
+            }, currentUser?.role, currentUser?.assignedBranchId);
+            setInternshipAssignments([savedAssignment]);
+          } catch (assignmentError: unknown) {
+            showError(
+              `Staff berhasil dibuat, tetapi penugasan magang gagal disimpan: ${
+                assignmentError instanceof Error ? assignmentError.message : "Kesalahan tidak diketahui."
+              }`
+            );
+            await refreshData();
+            return;
+          }
+        }
       }
 
       showSuccess(isNewStaff ? `Staff baru ${staffForm.fullName} berhasil ditambahkan.` : `Data staff ${staffForm.fullName} berhasil diperbarui.`);
       setIsStaffModalOpen(false);
       setEditingStaff(null);
+      setCreateInternshipForNewStaff(false);
       await refreshData();
     } catch (err: unknown) {
       showError(err instanceof Error ? err.message : "Gagal menyimpan data staff");
@@ -2816,6 +2918,184 @@ export const HRManagement: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {editingStaff ? (
+                <section className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-3">
+                  <div>
+                    <h4 className="text-[11px] font-bold text-amber-950">Penugasan Magang</h4>
+                    <p className="mt-1 text-[10px] leading-relaxed text-amber-900">
+                      Selama periode ini, staff tidak mendapat insentif referral dan lembur di cabang penugasan.
+                      Gaji pokok magang diatur terpisah melalui menu Kompensasi.
+                    </p>
+                  </div>
+                  {isLoadingInternshipAssignments ? (
+                    <p className="text-[10px] text-slate-500">Memuat penugasan magang...</p>
+                  ) : internshipAssignments.length > 0 ? (
+                    <div className="space-y-2">
+                      {internshipAssignments.map((assignment) => (
+                        <div key={assignment.id} className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white p-2">
+                          <div>
+                            <div className="font-semibold text-slate-800">
+                              {branches.find((branch) => branch.id === assignment.branchId)?.name || "Cabang"}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {assignment.startDate} s.d. {assignment.endDate}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setInternshipForm({
+                              id: assignment.id,
+                              branchId: assignment.branchId,
+                              startDate: assignment.startDate,
+                              endDate: assignment.endDate,
+                              notes: assignment.notes || ""
+                            })}
+                            className="shrink-0 rounded-md border border-slate-200 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-50"
+                          >
+                            Ubah
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-slate-500">Belum ada periode magang untuk staff ini.</p>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="col-span-2">
+                      <label className="mb-1 block text-[10px] font-semibold text-slate-600">Cabang Magang *</label>
+                      <select
+                        value={internshipForm.branchId}
+                        onChange={(event) => setInternshipForm({ ...internshipForm, branchId: event.target.value })}
+                        disabled={currentUser?.role === UserRole.BRANCH_ADMIN}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs disabled:bg-slate-100"
+                      >
+                        {branches
+                          .filter((branch) => currentUser?.role !== UserRole.BRANCH_ADMIN || branch.id === userBranchId)
+                          .map((branch) => (
+                            <option key={branch.id} value={branch.id}>{branch.name}</option>
+                          ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[10px] font-semibold text-slate-600">Mulai Magang *</label>
+                      <input
+                        type="date"
+                        value={internshipForm.startDate}
+                        onChange={(event) => setInternshipForm({ ...internshipForm, startDate: event.target.value })}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[10px] font-semibold text-slate-600">Selesai Magang *</label>
+                      <input
+                        type="date"
+                        min={internshipForm.startDate}
+                        value={internshipForm.endDate}
+                        onChange={(event) => setInternshipForm({ ...internshipForm, endDate: event.target.value })}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="mb-1 block text-[10px] font-semibold text-slate-600">Catatan (opsional)</label>
+                      <input
+                        type="text"
+                        value={internshipForm.notes}
+                        onChange={(event) => setInternshipForm({ ...internshipForm, notes: event.target.value })}
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                        placeholder="Contoh: penempatan sementara dari Lengkong"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    {internshipForm.id && (
+                      <button
+                        type="button"
+                        onClick={() => setInternshipForm({
+                          id: "",
+                          branchId: editingStaff.branchId || userBranchId || branches[0]?.id || "",
+                          startDate: new Date().toISOString().slice(0, 10),
+                          endDate: "",
+                          notes: ""
+                        })}
+                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-50"
+                      >
+                        Batal ubah
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveInternshipAssignment()}
+                      disabled={isSavingInternshipAssignment || isLoadingInternshipAssignments}
+                      className="rounded-lg bg-amber-700 px-3 py-1.5 text-[10px] font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+                    >
+                      {isSavingInternshipAssignment
+                        ? "Menyimpan..."
+                        : internshipForm.id
+                          ? "Simpan Perubahan Magang"
+                          : "Tambah Periode Magang"}
+                    </button>
+                  </div>
+                </section>
+              ) : (
+                <section className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                  <label className="flex cursor-pointer items-start gap-2">
+                    <input
+                      type="checkbox"
+                      checked={createInternshipForNewStaff}
+                      onChange={(event) => setCreateInternshipForNewStaff(event.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-amber-300 text-amber-700"
+                    />
+                    <span>
+                      <span className="block text-[11px] font-bold text-amber-950">Staff baru ini berstatus magang</span>
+                      <span className="mt-0.5 block text-[10px] leading-relaxed text-amber-900">
+                        Referral dan lembur dinonaktifkan di cabang dan periode magang. Gaji pokok diatur melalui Kompensasi.
+                      </span>
+                    </span>
+                  </label>
+                  {createInternshipForNewStaff && (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div className="col-span-2">
+                        <label className="mb-1 block text-[10px] font-semibold text-slate-600">Cabang Magang *</label>
+                        <select
+                          required
+                          value={internshipForm.branchId}
+                          onChange={(event) => setInternshipForm({ ...internshipForm, branchId: event.target.value })}
+                          disabled={currentUser?.role === UserRole.BRANCH_ADMIN}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs disabled:bg-slate-100"
+                        >
+                          {branches
+                            .filter((branch) => currentUser?.role !== UserRole.BRANCH_ADMIN || branch.id === userBranchId)
+                            .map((branch) => (
+                              <option key={branch.id} value={branch.id}>{branch.name}</option>
+                            ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[10px] font-semibold text-slate-600">Mulai Magang *</label>
+                        <input
+                          type="date"
+                          required
+                          value={internshipForm.startDate}
+                          onChange={(event) => setInternshipForm({ ...internshipForm, startDate: event.target.value })}
+                          className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[10px] font-semibold text-slate-600">Selesai Magang *</label>
+                        <input
+                          type="date"
+                          required
+                          min={internshipForm.startDate}
+                          value={internshipForm.endDate}
+                          onChange={(event) => setInternshipForm({ ...internshipForm, endDate: event.target.value })}
+                          className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
 
               <div>
                 <label className="block text-slate-600 font-semibold mb-1">Catatan</label>
