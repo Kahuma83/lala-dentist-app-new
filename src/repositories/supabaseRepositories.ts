@@ -5148,15 +5148,26 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
 
   async markTreatmentWaitingForLab(
     id: string,
+    finalPriceData: { finalPriceSnapshot: number; patientApprovalConfirmed: boolean },
     _currentUserRole?: UserRole,
     _userBranchId?: string | null,
     _currentUserId?: string | null,
     actorData?: { actorId?: string; actorRole?: UserRole; actorNameSnapshot?: string; notes?: string }
   ): Promise<TreatmentJob> {
     ensureSupabaseConnected();
-    const { data, error } = await supabase.rpc("mark_treatment_waiting_lab_secure", {
+    if (finalPriceData.patientApprovalConfirmed !== true) {
+      throw new Error("Konfirmasi bahwa pasien menyetujui harga final sebelum tindakan wajib dicatat.");
+    }
+    if (!Number.isSafeInteger(finalPriceData.finalPriceSnapshot)
+      || finalPriceData.finalPriceSnapshot < 0
+      || finalPriceData.finalPriceSnapshot > Number.MAX_SAFE_INTEGER) {
+      throw new Error("Harga final harus berupa angka Rupiah bulat dan tidak boleh negatif.");
+    }
+    const { data, error } = await supabase.rpc("mark_treatment_waiting_lab_with_final_price_secure", {
       p_treatment_id: id,
-      p_notes: actorData?.notes || "Menutup sesi tindakan sementara menunggu hasil laboratorium."
+      p_notes: actorData?.notes || "Menutup sesi tindakan sementara menunggu hasil laboratorium.",
+      p_final_price_snapshot: finalPriceData.finalPriceSnapshot,
+      p_patient_approval_confirmed: finalPriceData.patientApprovalConfirmed
     });
     if (error) throw new Error(`Gagal menandai tindakan menunggu lab: ${error.message}`);
     const row = Array.isArray(data) ? data[0] : data;
@@ -5196,19 +5207,24 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
     completionData?: { finalPriceSnapshot: number; patientApprovalConfirmed: boolean }
   ): Promise<TreatmentJob> {
     ensureSupabaseConnected();
-    if (currentUserRole && currentUserRole !== UserRole.DOCTOR) {
-      if (currentUserRole !== UserRole.DOCTOR_ASSISTANT && currentUserRole !== UserRole.SUPER_ADMIN) {
+    if ((currentUserRole && currentUserRole !== UserRole.DOCTOR) || completionData) {
+      if (currentUserRole && currentUserRole !== UserRole.DOCTOR
+        && currentUserRole !== UserRole.DOCTOR_ASSISTANT
+        && currentUserRole !== UserRole.SUPER_ADMIN) {
         throw new Error("Hanya Dokter atau petugas berwenang pada tindakan dokter eksternal yang dapat menyelesaikan tindakan.");
       }
       const { data: treatment, error: treatmentError } = await supabase
         .from("treatment_jobs")
-        .select("external_doctor_id")
+        .select("external_doctor_id,status")
         .eq("id", id)
         .single();
       if (treatmentError || !treatment) {
         throw new Error(`Gagal memeriksa penugasan dokter tindakan: ${treatmentError?.message || id}`);
       }
-      if (!treatment.external_doctor_id) {
+      if (completionData && treatment.status === TreatmentJobStatus.MENUNGGU_LAB) {
+        throw new Error("Harga final sudah disepakati sebelum Menunggu Lab dan tidak dapat diubah saat penyelesaian.");
+      }
+      if (currentUserRole && currentUserRole !== UserRole.DOCTOR && !treatment.external_doctor_id) {
         throw new Error("Hanya Dokter yang dapat menyelesaikan tindakan medis biasa.");
       }
     }

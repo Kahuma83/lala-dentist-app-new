@@ -119,6 +119,7 @@ describe("Automatic compensation for paid invoices", () => {
     });
     await treatmentRepo.markTreatmentWaitingForLab(
       treatment.id,
+      { finalPriceSnapshot: 150_000, patientApprovalConfirmed: true },
       UserRole.DOCTOR,
       visit.branchId,
       "doc-syafira"
@@ -157,6 +158,7 @@ describe("Automatic compensation for paid invoices", () => {
 
     await labRepo.updateLabOrder(labOrder.id, {
       status: "RECEIVED",
+      receivedAt: AppClock.nowISO(),
       invoiceReceivedAt: AppClock.nowISO(),
       invoiceNumber: "LAB-TEST-1",
       invoiceDate: AppClock.todayDateString(),
@@ -166,11 +168,10 @@ describe("Automatic compensation for paid invoices", () => {
       treatment.id,
       UserRole.DOCTOR,
       visit.branchId,
-      "doc-syafira",
-      undefined,
-      { finalPriceSnapshot: 150_000, patientApprovalConfirmed: true }
+      "doc-syafira"
     );
     expect(completedTreatment.status).toBe(TreatmentJobStatus.SELESAI);
+    expect(completedTreatment.priceSnapshot).toBe(150_000);
     expect(await accrueCompensationForPaidInvoice(invoice.id, invoiceRepo, compRepo, treatmentRepo)).toBeGreaterThan(0);
     const doctorAccrual = MockDatabase.getInstance().accruals.find(
       (accrual) => accrual.ruleIdSnapshot === "rule-test-doctor-lab-share"

@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MockDatabase } from "../data/mockData";
 import {
   MockInvoiceRepository,
+  MockLabRepository,
+  MockPaymentRepository,
   MockTreatmentRepository,
   MockVisitRepository
 } from "../repositories/mockRepositories";
-import { InvoiceStatus, TreatmentJobStatus, UserRole, VisitType } from "../types/domain";
+import { InvoiceStatus, PaymentMethod, TreatmentJobStatus, UserRole, VisitType } from "../types/domain";
 import { AppClock } from "../utils/clock";
 import { getOperationalDateString, isValidCalendarDateString } from "../utils/dateUtils";
 
@@ -139,6 +141,127 @@ describe("Treatment plan invoice rules", () => {
         descriptionSnapshot: cancelledPlan.serviceNameSnapshot
       }]
     })).rejects.toThrow("sudah memiliki invoice aktif");
+  });
+
+  it("uses the final price agreed before lab waiting for the invoice and DP", async () => {
+    const visit = await new MockVisitRepository().createVisit({
+      patientId: "patient-1",
+      branchId: "branch-gebang",
+      visitType: VisitType.WALK_IN,
+      bookingId: null,
+      doctorId: "doc-syafira"
+    });
+    const treatmentRepo = new MockTreatmentRepository();
+    const treatment = await treatmentRepo.createTreatmentJob({
+      visitId: visit.id,
+      serviceId: "service-gipal-insertion",
+      doctorId: "doc-syafira",
+      priceSnapshot: 500_000,
+      patientApprovalConfirmed: true
+    }, UserRole.DOCTOR, "branch-gebang", "doc-syafira");
+    await treatmentRepo.startTreatmentJob(treatment.id, UserRole.DOCTOR, "branch-gebang", "doc-syafira");
+    await treatmentRepo.requestTreatmentLabOrder(treatment.id, UserRole.DOCTOR, "branch-gebang", "doc-syafira");
+    const waiting = await treatmentRepo.markTreatmentWaitingForLab(
+      treatment.id,
+      { finalPriceSnapshot: 725_000, patientApprovalConfirmed: true },
+      UserRole.DOCTOR,
+      "branch-gebang",
+      "doc-syafira"
+    );
+
+    const invoice = await new MockInvoiceRepository().createInvoice({
+      visitId: visit.id,
+      patientId: visit.patientId,
+      branchId: visit.branchId,
+      items: [{
+        treatmentJobId: waiting.id,
+        serviceId: waiting.serviceId,
+        descriptionSnapshot: waiting.serviceNameSnapshot,
+        unitPriceSnapshot: waiting.priceSnapshot || 0,
+        quantity: 1
+      }]
+    }, UserRole.BRANCH_ADMIN, "branch-gebang");
+    await new MockPaymentRepository().createPayment({
+      invoiceId: invoice.id,
+      amount: 125_000,
+      paymentMethod: PaymentMethod.CASH,
+      staffId: "staff-siska"
+    }, UserRole.BRANCH_ADMIN, "branch-gebang");
+
+    await expect(new MockInvoiceRepository().getInvoiceById(invoice.id)).resolves.toMatchObject({
+      netAmount: 725_000,
+      paidAmount: 125_000,
+      outstandingAmount: 600_000,
+      status: InvoiceStatus.PARTIALLY_PAID
+    });
+
+    const lab = new MockLabRepository();
+    const order = await lab.createLabOrder({
+      treatmentJobId: waiting.id,
+      branchId: visit.branchId,
+      labName: "Lab Uji"
+    });
+    await lab.updateLabOrder(order.id, { status: "SENT" });
+    await lab.updateLabOrder(order.id, { status: "IN_PROGRESS" });
+    await lab.updateLabOrder(order.id, {
+      status: "RECEIVED",
+      receivedAt: AppClock.nowISO(),
+      invoiceReceivedAt: AppClock.nowISO(),
+      invoiceAmount: 250_000
+    });
+    await expect(treatmentRepo.completeTreatmentJob(
+      waiting.id,
+      UserRole.DOCTOR,
+      "branch-gebang",
+      "doc-syafira",
+      undefined,
+      { finalPriceSnapshot: 900_000, patientApprovalConfirmed: true }
+    )).rejects.toThrow("Harga final sudah disepakati sebelum Menunggu Lab");
+    const completed = await treatmentRepo.completeTreatmentJob(
+      waiting.id,
+      UserRole.DOCTOR,
+      "branch-gebang",
+      "doc-syafira"
+    );
+
+    expect(completed.priceSnapshot).toBe(725_000);
+    await expect(new MockInvoiceRepository().getInvoiceById(invoice.id)).resolves.toMatchObject({
+      netAmount: 725_000,
+      paidAmount: 125_000,
+      outstandingAmount: 600_000
+    });
+  });
+
+  it("does not mark a lab treatment as waiting without patient approval of the final price", async () => {
+    const visit = await new MockVisitRepository().createVisit({
+      patientId: "patient-1",
+      branchId: "branch-gebang",
+      visitType: VisitType.WALK_IN,
+      bookingId: null,
+      doctorId: "doc-syafira"
+    });
+    const treatmentRepo = new MockTreatmentRepository();
+    const treatment = await treatmentRepo.createTreatmentJob({
+      visitId: visit.id,
+      serviceId: "service-gipal-insertion",
+      doctorId: "doc-syafira",
+      priceSnapshot: 500_000,
+      patientApprovalConfirmed: true
+    }, UserRole.DOCTOR, "branch-gebang", "doc-syafira");
+    await treatmentRepo.startTreatmentJob(treatment.id, UserRole.DOCTOR, "branch-gebang", "doc-syafira");
+    await treatmentRepo.requestTreatmentLabOrder(treatment.id, UserRole.DOCTOR, "branch-gebang", "doc-syafira");
+
+    await expect(treatmentRepo.markTreatmentWaitingForLab(
+      treatment.id,
+      { finalPriceSnapshot: 725_000, patientApprovalConfirmed: false },
+      UserRole.DOCTOR,
+      "branch-gebang",
+      "doc-syafira"
+    )).rejects.toThrow("Konfirmasi bahwa pasien menyetujui harga final sebelum tindakan wajib dicatat.");
+    await expect(treatmentRepo.getTreatmentJobById(treatment.id)).resolves.toMatchObject({
+      status: TreatmentJobStatus.DALAM_PROSES,
+      priceSnapshot: 500_000
+    });
   });
 
   it("allows cancellation of an unbilled legacy plan after a different treatment was invoiced", async () => {

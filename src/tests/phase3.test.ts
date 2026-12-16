@@ -628,6 +628,7 @@ describe("Lala Dentist Web Admin - Phase 3 Live Queue & Scheduling Engine Tests"
     const treatmentRepo = new MockTreatmentRepository();
     const waitingTreatment = await treatmentRepo.markTreatmentWaitingForLab(
       treatmentId,
+      { finalPriceSnapshot: 500000, patientApprovalConfirmed: true },
       UserRole.DOCTOR,
       "branch-gebang",
       "doc-syafira"
@@ -635,13 +636,12 @@ describe("Lala Dentist Web Admin - Phase 3 Live Queue & Scheduling Engine Tests"
 
     expect(waitingTreatment.status).toBe(TreatmentJobStatus.MENUNGGU_LAB);
     expect(waitingTreatment.completedAt).toBeUndefined();
+    expect(waitingTreatment.priceSnapshot).toBe(500000);
     await expect(treatmentRepo.completeTreatmentJob(
       treatmentId,
       UserRole.DOCTOR,
       "branch-gebang",
-      "doc-syafira",
-      undefined,
-      { finalPriceSnapshot: 500000, patientApprovalConfirmed: true }
+      "doc-syafira"
     )).rejects.toThrow("nota lab");
     await queueRepo.finishService(item1.id, UserRole.DOCTOR, "branch-gebang", "doc-syafira");
     const nextPatient = await queueRepo.prepareQueuePatient(item2.id);
@@ -655,11 +655,12 @@ describe("Lala Dentist Web Admin - Phase 3 Live Queue & Scheduling Engine Tests"
       treatmentId,
       UserRole.DOCTOR,
       "branch-gebang",
-      "doc-syafira",
-      undefined,
-      { finalPriceSnapshot: 500000, patientApprovalConfirmed: true }
+      "doc-syafira"
     );
-    expect(completedTreatment.status).toBe(TreatmentJobStatus.SELESAI);
+    expect(completedTreatment).toMatchObject({
+      status: TreatmentJobStatus.SELESAI,
+      priceSnapshot: 500000
+    });
   });
 
   it("19e. should not allow skipping a patient already in the treatment room", async () => {

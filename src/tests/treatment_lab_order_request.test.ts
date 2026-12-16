@@ -67,6 +67,7 @@ describe("Doctor lab order requests", () => {
     );
     const waiting = await treatmentRepo.markTreatmentWaitingForLab(
       requested.id,
+      { finalPriceSnapshot: requested.priceSnapshot ?? 0, patientApprovalConfirmed: true },
       UserRole.DOCTOR,
       treatment.branchId,
       "doc-syafira"
