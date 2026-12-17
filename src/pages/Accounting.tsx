@@ -1036,18 +1036,20 @@ export const Accounting: React.FC = () => {
           <span>{isSuper ? "Buku Besar (General Ledger)" : "Riwayat Keuangan"}</span>
         </button>
 
-        <button
-          id="tab-profit-loss"
-          onClick={() => setActiveTab("profit_loss")}
-          className={`pb-3 font-semibold text-sm transition-colors relative flex items-center gap-2 ${
-            activeTab === "profit_loss"
-              ? "text-emerald-600 border-b-2 border-emerald-600"
-              : "text-slate-500 hover:text-slate-800"
-          }`}
-        >
-          <TrendingUp className="w-4 h-4" />
-          <span>Laba Rugi</span>
-        </button>
+        {isSuper && (
+          <button
+            id="tab-profit-loss"
+            onClick={() => setActiveTab("profit_loss")}
+            className={`pb-3 font-semibold text-sm transition-colors relative flex items-center gap-2 ${
+              activeTab === "profit_loss"
+                ? "text-emerald-600 border-b-2 border-emerald-600"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <TrendingUp className="w-4 h-4" />
+            <span>Laba Rugi</span>
+          </button>
+        )}
       </div>
 
       {/* TAB 1: JURNAL UMUM */}
@@ -1849,6 +1851,65 @@ export const Accounting: React.FC = () => {
                         </tr>
                       </tfoot>
                     </table>
+                    <div className="mt-4 border-t border-slate-200 pt-4">
+                      <div className="flex items-center justify-between gap-3 mb-2">
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-800">Rincian Pendapatan Harian</h4>
+                          <p className="text-[11px] text-slate-500">
+                            Berdasarkan tanggal jurnal POSTED; hanya tanggal dengan transaksi.
+                          </p>
+                        </div>
+                        <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                          {incomeReport.dailyRevenues.length} hari
+                        </span>
+                      </div>
+                      <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-lg">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead className="sticky top-0 bg-slate-50">
+                            <tr className="border-b border-slate-200 text-slate-500 font-semibold">
+                              <th className="py-2 px-3">Tanggal Jurnal</th>
+                              <th className="py-2 px-3 text-right">Pendapatan (Rp)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {incomeReport.dailyRevenues.length === 0 ? (
+                              <tr>
+                                <td colSpan={2} className="py-4 text-center text-slate-400 italic">
+                                  Tidak ada pendapatan POSTED dalam periode ini
+                                </td>
+                              </tr>
+                            ) : (
+                              incomeReport.dailyRevenues.map((dailyRevenue) => (
+                                <tr key={dailyRevenue.date} className="hover:bg-slate-50">
+                                  <td className="py-2 px-3 text-slate-700">
+                                    {new Intl.DateTimeFormat("id-ID", {
+                                      weekday: "long",
+                                      day: "2-digit",
+                                      month: "short",
+                                      year: "numeric",
+                                      timeZone: "UTC"
+                                    }).format(new Date(`${dailyRevenue.date}T00:00:00Z`))}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono font-semibold text-slate-800">
+                                    {formatRupiah(dailyRevenue.amount)}
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                          <tfoot className="sticky bottom-0 bg-emerald-50">
+                            <tr className="border-t border-emerald-200 font-bold text-emerald-800">
+                              <td className="py-2 px-3">TOTAL HARIAN</td>
+                              <td className="py-2 px-3 text-right font-mono">
+                                {formatRupiah(
+                                  incomeReport.dailyRevenues.reduce((sum, day) => sum + day.amount, 0)
+                                )}
+                              </td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    </div>
                   </div>
                 </div>
 

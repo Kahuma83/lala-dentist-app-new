@@ -12,6 +12,8 @@ import {
   QueueStatus,
   LiveQueueSnapshot,
   TreatmentJob,
+  LabOrder,
+  LabOrderPayment,
   TreatmentActivity,
   TreatmentActivityType,
   Invoice,
@@ -39,6 +41,7 @@ import {
   DoctorBranchAssignment,
   ScheduleStatus,
   DoctorSchedule,
+  TreatmentPicCorrectionResult,
   WorkShift,
   StaffShiftAssignment,
   StaffShiftRotationTemplate,
@@ -60,6 +63,9 @@ import {
   RecurringExpensePlan,
   RecurringExpenseType,
   GeneralLedgerEntry,
+  BranchFinanceReviewRequest,
+  BranchFinanceReviewRequestStatus,
+  CreateBranchFinanceReviewRequestInput,
   Attendance,
   AttendanceStatus,
   AttendanceMethod,
@@ -446,6 +452,18 @@ export interface AttendanceRepository {
     actorRole?: UserRole;
     actorId?: string;
   }): Promise<Attendance>;
+  requestCheckOutCorrection(
+    input: { attendanceId: string; checkOutAt: string; reason: string },
+    currentUserRole?: UserRole,
+    currentStaffId?: string | null
+  ): Promise<Attendance>;
+  correctScheduledEndTime(input: {
+    attendanceId: string;
+    scheduledEndAt: string;
+    reason: string;
+    actorRole?: UserRole;
+    actorId?: string;
+  }): Promise<Attendance>;
   createAbsence(input: CreateAbsenceInput, currentUserRole?: UserRole, userBranchId?: string | null): Promise<Attendance>;
 }
 
@@ -457,6 +475,7 @@ export interface BookingRepository {
   ): Promise<{
     booking: Booking;
     transferredAccrualCount: number;
+    createdReferralAccrualCount: number;
     updatedDraftPayrollCount: number;
   }>;
   getBookings(currentUserRole?: UserRole, userBranchId?: string | null): Promise<Booking[]>;
@@ -686,6 +705,10 @@ export interface TreatmentRepository {
     userBranchId?: string | null,
     currentUserId?: string | null
   ): Promise<TreatmentJob[]>;
+  listTreatmentsWithPaidInvoicesInPeriod(
+    startInclusive: string,
+    endExclusive: string
+  ): Promise<TreatmentJob[]>;
   getTreatmentById(
     id: string,
     currentUserRole?: UserRole,
@@ -706,6 +729,12 @@ export interface TreatmentRepository {
     userBranchId?: string | null,
     currentUserId?: string | null
   ): Promise<void>;
+  correctVisitAssistantPic(
+    visitId: string,
+    assistantStaffId: string,
+    reason: string,
+    currentUserRole?: UserRole
+  ): Promise<TreatmentPicCorrectionResult>;
   listTreatmentsByBranch(
     branchId: string,
     currentUserRole?: UserRole,
@@ -732,6 +761,20 @@ export interface TreatmentRepository {
   ): Promise<TreatmentJob>;
   startTreatmentJob(
     id: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null,
+    currentUserId?: string | null,
+    actorData?: { actorId?: string; actorRole?: UserRole; actorNameSnapshot?: string; notes?: string }
+  ): Promise<TreatmentJob>;
+  requestTreatmentLabOrder(
+    id: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null,
+    currentUserId?: string | null
+  ): Promise<TreatmentJob>;
+  markTreatmentWaitingForLab(
+    id: string,
+    finalPriceData: { finalPriceSnapshot: number; patientApprovalConfirmed: boolean },
     currentUserRole?: UserRole,
     userBranchId?: string | null,
     currentUserId?: string | null,
@@ -780,6 +823,63 @@ export interface TreatmentRepository {
     currentUserId?: string | null,
     actorData?: { actorId?: string; actorRole?: UserRole; actorNameSnapshot?: string }
   ): Promise<TreatmentJob>;
+}
+
+export interface LabRepository {
+  getLabOrders(branchId?: string | null): Promise<LabOrder[]>;
+  getLabOrderPayments(orderIds?: string[]): Promise<LabOrderPayment[]>;
+  createLabOrder(data: {
+    treatmentJobId: string;
+    branchId: string;
+    labName: string;
+    expectedAt?: string | null;
+    createdBy?: string;
+  }): Promise<LabOrder>;
+  createLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    receivedDate: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    invoiceAmount: number;
+    reason: string;
+    patientTreatmentPrice?: number;
+    priceCorrectionReason?: string;
+  }): Promise<LabOrder>;
+  adjustLateLabOrderInvoice(
+    labOrderId: string,
+    newTreatmentPrice: number,
+    reason: string
+  ): Promise<{
+    invoiceId: string;
+    invoiceNumber: string;
+    previousTreatmentPrice: number;
+    newTreatmentPrice: number;
+    paidAmount: number;
+    outstandingAmount: number;
+    status: InvoiceStatus;
+    idempotent: boolean;
+  }>;
+  createPendingLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    expectedAt?: string | null;
+    reason: string;
+  }): Promise<LabOrder>;
+  updateLabOrder(
+    id: string,
+    updates: Partial<Pick<LabOrder, "labName" | "status" | "expectedAt" | "sentAt" | "receivedAt" | "invoiceReceivedAt" | "invoiceNumber" | "invoiceDate" | "invoiceAmount">>
+  ): Promise<LabOrder>;
+  createLabOrderPayment(data: {
+    labOrderId: string;
+    branchId: string;
+    amount: number;
+    paidAt: string;
+    expenseAccountId: string;
+    paymentAccountId: string;
+    createdBy: string;
+  }): Promise<LabOrderPayment>;
+  markLabOrderPaymentPosted(id: string, journalId: string): Promise<void>;
 }
 
 export interface TreatmentActivityRepository {
@@ -1032,6 +1132,14 @@ export interface PaymentRepository {
     currentUserRole?: UserRole,
     userBranchId?: string | null
   ): Promise<PaymentTransaction>;
+  correctPaymentMethod(
+    id: string,
+    paymentMethod: PaymentMethod,
+    referenceNumber: string | undefined,
+    reason: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<PaymentTransaction>;
 }
 
 export interface CompensationRepository {
@@ -1057,6 +1165,12 @@ export interface CompensationRepository {
     currentUserRole?: UserRole
   ): Promise<AssistantTreatmentIncentiveRate>;
   calculateAndAccrueForTreatment(treatmentJobId: string): Promise<CompensationAccrual[]>;
+  correctAccrualDate(
+    id: string,
+    accruedDate: string,
+    reason: string,
+    currentUserRole?: UserRole
+  ): Promise<CompensationAccrual>;
   deleteAccrual(id: string, currentUserRole?: UserRole): Promise<boolean>;
   deleteCompensationRule(id: string, currentUserRole?: UserRole): Promise<boolean>;
 }
@@ -1358,6 +1472,23 @@ export interface AccountingRepository {
     currentUserRole?: UserRole,
     userBranchId?: string | null
   ): Promise<IncomeStatementReport>;
+  listBranchFinanceReviewRequests(
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<BranchFinanceReviewRequest[]>;
+  createBranchFinanceReviewRequest(
+    input: CreateBranchFinanceReviewRequestInput,
+    submittedByName: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<BranchFinanceReviewRequest>;
+  updateBranchFinanceReviewRequest(
+    id: string,
+    status: Exclude<BranchFinanceReviewRequestStatus, "PENDING">,
+    ownerResponse: string,
+    reviewedByName: string,
+    currentUserRole?: UserRole
+  ): Promise<BranchFinanceReviewRequest>;
   getTrialBalanceReport(
     query?: { branchId?: string; dateFrom?: string; dateTo?: string },
     currentUserRole?: UserRole,

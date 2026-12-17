@@ -33,6 +33,22 @@ type ReplacementAssignment = {
   work_confirmed_at: string | null;
 };
 
+type ExternalReplacementAssignment = {
+  id: string;
+  absence_request_id: string;
+  covered_date: string;
+  branch_id: string;
+  external_doctor_id: string;
+};
+
+type ApprovedCorrectionSchedule = {
+  covered_date: string;
+  branch_id: string;
+  branch_name: string;
+  start_time: string | null;
+  end_time: string | null;
+};
+
 const requestTypeLabel: Record<AbsenceRequest["request_type"], string> = {
   SICK: "Sakit",
   LEAVE: "Cuti",
@@ -67,10 +83,25 @@ const consentTime = (value: string) => new Intl.DateTimeFormat("id-ID", {
   timeStyle: "short"
 }).format(new Date(value));
 
+const isApprovedCorrectionSchedule = (value: unknown): value is ApprovedCorrectionSchedule => {
+  if (!value || typeof value !== "object") return false;
+  return "covered_date" in value
+    && typeof value.covered_date === "string"
+    && "branch_id" in value
+    && typeof value.branch_id === "string"
+    && "branch_name" in value
+    && typeof value.branch_name === "string"
+    && "start_time" in value
+    && (typeof value.start_time === "string" || value.start_time === null)
+    && "end_time" in value
+    && (typeof value.end_time === "string" || value.end_time === null);
+};
+
 export const AbsenceRequestManager: React.FC = () => {
   const { currentUser, staff, doctors, branches, doctorBranchAssignments, doctorSchedules } = useApp();
   const [requests, setRequests] = useState<AbsenceRequest[]>([]);
   const [assignments, setAssignments] = useState<ReplacementAssignment[]>([]);
+  const [externalReplacementAssignments, setExternalReplacementAssignments] = useState<ExternalReplacementAssignment[]>([]);
   const [externalDoctors, setExternalDoctors] = useState<ExternalDoctorRecipient[]>([]);
   const [externalPayrollEntries, setExternalPayrollEntries] = useState<ExternalDoctorPayrollEntry[]>([]);
   const [replacementByRequest, setReplacementByRequest] = useState<Record<string, string>>({});
@@ -83,6 +114,10 @@ export const AbsenceRequestManager: React.FC = () => {
   const [editingExternalDoctor, setEditingExternalDoctor] = useState<ExternalDoctorRecipient | null>(null);
   const [externalDoctorEditName, setExternalDoctorEditName] = useState("");
   const [externalDoctorEditPhone, setExternalDoctorEditPhone] = useState("");
+  const [correctionRequestId, setCorrectionRequestId] = useState<string | null>(null);
+  const [correctionExternalDoctorId, setCorrectionExternalDoctorId] = useState("");
+  const [correctionNote, setCorrectionNote] = useState("");
+  const [correctionSchedules, setCorrectionSchedules] = useState<ApprovedCorrectionSchedule[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -92,13 +127,22 @@ export const AbsenceRequestManager: React.FC = () => {
     setIsLoading(true);
     setErrorMessage(null);
     try {
-      const [requestsResult, assignmentsResult, externalDoctorsResult, externalPayrollResult] = await Promise.all([
+      const [
+        requestsResult,
+        assignmentsResult,
+        externalAssignmentsResult,
+        externalDoctorsResult,
+        externalPayrollResult
+      ] = await Promise.all([
         supabase.from("staff_absence_requests")
           .select("id,staff_id,branch_id,request_type,start_date,end_date,reason,status,reviewer_note,created_at,proposed_replacement_staff_id,replacement_response_status,replacement_responded_at,replacement_selection_finalized")
           .order("created_at", { ascending: false }).limit(100),
         supabase.from("staff_replacement_assignments")
           .select("id,absence_request_id,covered_date,branch_id,absent_staff_id,replacement_staff_id,absent_base_salary_snapshot,amount_snapshot,work_confirmed_at")
           .order("covered_date", { ascending: false }).limit(100),
+        supabase.from("external_doctor_replacement_assignments")
+          .select("id,absence_request_id,covered_date,branch_id,external_doctor_id")
+          .order("covered_date", { ascending: false }).limit(200),
         supabase.from("external_doctor_recipients")
           .select("id,full_name,phone,active")
           .order("full_name", { ascending: true }),
@@ -108,10 +152,12 @@ export const AbsenceRequestManager: React.FC = () => {
       ]);
       if (requestsResult.error) throw new Error(`Gagal memuat pengajuan: ${requestsResult.error.message}`);
       if (assignmentsResult.error) throw new Error(`Gagal memuat penugasan pengganti: ${assignmentsResult.error.message}`);
+      if (externalAssignmentsResult.error) throw new Error(`Gagal memuat penugasan dokter eksternal: ${externalAssignmentsResult.error.message}`);
       if (externalDoctorsResult.error) throw new Error(`Gagal memuat daftar dokter eksternal: ${externalDoctorsResult.error.message}`);
       if (externalPayrollResult.error) throw new Error(`Gagal memuat honor dokter eksternal: ${externalPayrollResult.error.message}`);
       setRequests((requestsResult.data || []) as AbsenceRequest[]);
       setAssignments((assignmentsResult.data || []) as ReplacementAssignment[]);
+      setExternalReplacementAssignments((externalAssignmentsResult.data || []) as ExternalReplacementAssignment[]);
       setExternalDoctors((externalDoctorsResult.data || []) as ExternalDoctorRecipient[]);
       setExternalPayrollEntries((externalPayrollResult.data || []) as ExternalDoctorPayrollEntry[]);
     } catch (loadError: unknown) {
@@ -327,6 +373,79 @@ export const AbsenceRequestManager: React.FC = () => {
       await loadData();
     } catch (reviewError: unknown) {
       setErrorMessage(reviewError instanceof Error ? reviewError.message : "Gagal memproses pengajuan.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const startApprovedReplacementCorrection = async (request: AbsenceRequest) => {
+    setBusyId(request.id);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    try {
+      const { data, error } = await supabase.rpc(
+        "get_approved_doctor_replacement_correction_schedule",
+        { p_request_id: request.id }
+      );
+      if (error) throw new Error(`Gagal memuat jadwal yang akan dikoreksi: ${error.message}`);
+      if (!Array.isArray(data) || data.length === 0 || !data.every(isApprovedCorrectionSchedule)) {
+        throw new Error("Sistem tidak mengembalikan jadwal cabang yang valid untuk koreksi.");
+      }
+      setCorrectionRequestId(request.id);
+      setCorrectionExternalDoctorId("");
+      setCorrectionNote("");
+      setCorrectionSchedules(data);
+    } catch (correctionError: unknown) {
+      setErrorMessage(correctionError instanceof Error
+        ? correctionError.message
+        : "Gagal memuat jadwal koreksi pengganti.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const cancelApprovedReplacementCorrection = () => {
+    setCorrectionRequestId(null);
+    setCorrectionExternalDoctorId("");
+    setCorrectionNote("");
+    setCorrectionSchedules([]);
+  };
+
+  const applyApprovedReplacementCorrection = async (request: AbsenceRequest) => {
+    if (!correctionExternalDoctorId) {
+      setErrorMessage("Pilih dokter eksternal pengganti.");
+      return;
+    }
+    if (correctionNote.trim().length < 3) {
+      setErrorMessage("Alasan koreksi wajib diisi (minimal 3 karakter).");
+      return;
+    }
+
+    setBusyId(request.id);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    try {
+      const { data, error } = await supabase.rpc(
+        "correct_approved_doctor_external_replacement",
+        {
+          p_request_id: request.id,
+          p_external_doctor_id: correctionExternalDoctorId,
+          p_correction_note: correctionNote.trim()
+        }
+      );
+      if (error) throw new Error(`Gagal mengoreksi penugasan pengganti: ${error.message}`);
+      if (typeof data !== "number" || !Number.isInteger(data) || data < 1) {
+        throw new Error("Koreksi selesai tanpa jumlah jadwal yang valid.");
+      }
+      setSuccessMessage(
+        `Dokter eksternal ditugaskan pada ${data} jadwal cabang untuk pengajuan cuti tersebut.`
+      );
+      cancelApprovedReplacementCorrection();
+      await loadData();
+    } catch (correctionError: unknown) {
+      setErrorMessage(correctionError instanceof Error
+        ? correctionError.message
+        : "Gagal mengoreksi penugasan pengganti.");
     } finally {
       setBusyId(null);
     }
@@ -707,12 +826,126 @@ export const AbsenceRequestManager: React.FC = () => {
         <div className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
           {requests.filter((request) => request.status !== "PENDING").length === 0
             ? <p className="p-5 text-center text-xs text-slate-500">Belum ada pengajuan yang diputuskan.</p>
-            : requests.filter((request) => request.status !== "PENDING").map((request) => (
-              <div key={request.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
-                <span><strong>{staffById.get(request.staff_id)?.fullName || request.staff_id}</strong> · {requestTypeLabel[request.request_type]} · {request.start_date}{request.end_date !== request.start_date ? ` – ${request.end_date}` : ""}</span>
-                <span className={request.status === "APPROVED" ? "font-semibold text-emerald-700" : "font-semibold text-rose-700"}>{request.status === "APPROVED" ? "Disetujui" : "Ditolak"}{request.reviewer_note ? ` · ${request.reviewer_note}` : ""}</span>
-              </div>
-            ))}
+            : requests.filter((request) => request.status !== "PENDING").map((request) => {
+              const absentStaff = staffById.get(request.staff_id);
+              const isApprovedDoctorRequest = request.status === "APPROVED"
+                && absentStaff?.position === StaffPosition.DOCTOR;
+              const requestExternalAssignments = externalReplacementAssignments.filter(
+                (assignment) => assignment.absence_request_id === request.id
+              );
+              const requestStaffAssignments = assignments.filter(
+                (assignment) => assignment.absence_request_id === request.id
+              );
+              const hasExternalPayrollEntry = externalPayrollEntries.some(
+                (entry) => entry.absence_request_id === request.id
+              );
+              const canCorrectReplacement = isApprovedDoctorRequest
+                && requestExternalAssignments.length === 0
+                && requestStaffAssignments.length === 0
+                && !hasExternalPayrollEntry;
+              return (
+                <div key={request.id} className="p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>{absentStaff?.fullName || request.staff_id}</strong>
+                      {" · "}{requestTypeLabel[request.request_type]}
+                      {" · "}{request.start_date}
+                      {request.end_date !== request.start_date ? ` – ${request.end_date}` : ""}
+                    </span>
+                    <span className={request.status === "APPROVED" ? "font-semibold text-emerald-700" : "font-semibold text-rose-700"}>
+                      {request.status === "APPROVED" ? "Disetujui" : "Ditolak"}
+                      {request.reviewer_note ? ` · ${request.reviewer_note}` : ""}
+                    </span>
+                  </div>
+                  {requestExternalAssignments.length > 0 && (
+                    <p className="mt-1 text-slate-600">
+                      Pengganti eksternal: {requestExternalAssignments.map((assignment) => {
+                        const externalDoctor = externalDoctors.find((doctor) => doctor.id === assignment.external_doctor_id);
+                        return `${externalDoctor?.full_name || "Dokter eksternal"} · ${branchById.get(assignment.branch_id) || "Cabang"} · ${assignment.covered_date}`;
+                      }).join("; ")}
+                    </p>
+                  )}
+                  {requestStaffAssignments.length > 0 && (
+                    <p className="mt-1 text-slate-600">
+                      Pengganti internal: {requestStaffAssignments.map((assignment) =>
+                        `${staffById.get(assignment.replacement_staff_id)?.fullName || "Pegawai"} · ${branchById.get(assignment.branch_id) || "Cabang"} · ${assignment.covered_date}`
+                      ).join("; ")}
+                    </p>
+                  )}
+                  {canCorrectReplacement && (
+                    <button
+                      type="button"
+                      disabled={busyId === request.id || externalDoctors.every((doctor) => !doctor.active)}
+                      onClick={() => void startApprovedReplacementCorrection(request)}
+                      className="mt-2 rounded-lg border border-amber-300 px-3 py-1.5 font-semibold text-amber-800 disabled:opacity-50"
+                    >
+                      Koreksi penugasan dokter pengganti
+                    </button>
+                  )}
+                  {correctionRequestId === request.id && (
+                    <div className="mt-3 grid gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                      <div>
+                        <p className="font-semibold text-amber-900">Jadwal yang akan dikoreksi</p>
+                        <p className="mt-1 text-amber-800">
+                          Koreksi hanya mencakup jadwal drg. {absentStaff?.fullName || "yang mengajukan"} pada cabang yang tercatat di pengajuan ini.
+                        </p>
+                        <ul className="mt-2 grid gap-1 text-slate-700">
+                          {correctionSchedules.map((schedule) => (
+                            <li key={`${schedule.covered_date}-${schedule.branch_id}`}>
+                              {schedule.covered_date} · {schedule.branch_name}
+                              {schedule.start_time || schedule.end_time
+                                ? ` · ${schedule.start_time?.slice(0, 5) || "--:--"}–${schedule.end_time?.slice(0, 5) || "--:--"}`
+                                : ""}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <label className="grid gap-1 font-semibold text-slate-700">
+                        Dokter eksternal pengganti
+                        <select
+                          value={correctionExternalDoctorId}
+                          onChange={(event) => setCorrectionExternalDoctorId(event.target.value)}
+                          className="rounded-lg border border-slate-200 bg-white px-3 py-2 font-normal"
+                        >
+                          <option value="">Pilih dokter eksternal</option>
+                          {externalDoctors.filter((doctor) => doctor.active).map((doctor) => (
+                            <option key={doctor.id} value={doctor.id}>{doctor.full_name} · {doctor.phone}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="grid gap-1 font-semibold text-slate-700">
+                        Alasan koreksi
+                        <textarea
+                          rows={2}
+                          value={correctionNote}
+                          onChange={(event) => setCorrectionNote(event.target.value)}
+                          placeholder="Contoh: Pengganti terlewat saat persetujuan cuti."
+                          className="rounded-lg border border-slate-200 bg-white px-3 py-2 font-normal"
+                        />
+                      </label>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={busyId === request.id}
+                          onClick={cancelApprovedReplacementCorrection}
+                          className="rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-700 disabled:opacity-50"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === request.id || !correctionExternalDoctorId || correctionNote.trim().length < 3}
+                          onClick={() => void applyApprovedReplacementCorrection(request)}
+                          className="rounded-lg bg-amber-700 px-3 py-2 font-semibold text-white disabled:opacity-50"
+                        >
+                          Simpan koreksi
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
         </div>
       </div>
     </section>

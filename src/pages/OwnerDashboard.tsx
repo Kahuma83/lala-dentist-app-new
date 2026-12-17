@@ -6,11 +6,13 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   CreditCard,
   LogOut,
   RefreshCw,
   TrendingUp,
-  Users
+  Users,
+  X
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { useRouter } from "../components/Router";
@@ -50,6 +52,27 @@ interface OwnerWeeklyTrend {
   startDate: string;
   endDate: string;
   days: OwnerDailyTrend[];
+}
+
+interface BranchIncomeAmounts {
+  total: number;
+  cash: number;
+  qris: number;
+  edc: number;
+  transfer: number;
+}
+
+interface OwnerBranchIncomeDay extends BranchIncomeAmounts {
+  date: string;
+}
+
+interface OwnerBranchIncomeDetail {
+  branchId: string;
+  branchName: string;
+  startDate: string;
+  endDate: string;
+  totals: BranchIncomeAmounts;
+  days: OwnerBranchIncomeDay[];
 }
 
 const getPeriodRange = (period: DashboardPeriod) => {
@@ -121,16 +144,47 @@ const isOwnerDashboardSummary = (value: unknown): value is OwnerDashboardSummary
   );
 };
 
+const isOwnerBranchIncomeDetail = (value: unknown): value is OwnerBranchIncomeDetail => {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  const hasAmounts = (row: unknown) => {
+    if (!row || typeof row !== "object") return false;
+    const amounts = row as Record<string, unknown>;
+    return ["total", "cash", "qris", "edc", "transfer"].every((key) =>
+      typeof amounts[key] === "number" && Number.isFinite(amounts[key])
+    );
+  };
+  return typeof candidate.branchId === "string" &&
+    typeof candidate.branchName === "string" &&
+    typeof candidate.startDate === "string" &&
+    typeof candidate.endDate === "string" &&
+    hasAmounts(candidate.totals) &&
+    Array.isArray(candidate.days) &&
+    candidate.days.every((day: unknown) =>
+      !!day && typeof day === "object" &&
+      typeof (day as Record<string, unknown>).date === "string" &&
+      hasAmounts(day)
+    );
+};
+
 export const OwnerDashboard: React.FC = () => {
   const { currentUser, setCurrentUser } = useApp();
   const { navigate } = useRouter();
-  const [period, setPeriod] = useState<DashboardPeriod>("today");
+  const [period, setPeriod] = useState<DashboardPeriod>("month");
   const [summary, setSummary] = useState<OwnerDashboardSummary | null>(null);
   const [weeklyTrend, setWeeklyTrend] = useState<OwnerWeeklyTrend | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [trendError, setTrendError] = useState<string | null>(null);
+  const [selectedIncomeBranch, setSelectedIncomeBranch] = useState<{ id: string; name: string } | null>(null);
+  const [branchIncomeDetail, setBranchIncomeDetail] = useState<OwnerBranchIncomeDetail | null>(null);
+  const [branchIncomeLoading, setBranchIncomeLoading] = useState(false);
+  const [branchIncomeError, setBranchIncomeError] = useState<string | null>(null);
+
+  const closeBranchIncomeDetail = useCallback(() => {
+    setSelectedIncomeBranch(null);
+  }, []);
 
   const range = useMemo(() => getPeriodRange(period), [period]);
   const weeklyRange = useMemo(() => getWeeklyTrendRange(), []);
@@ -183,12 +237,48 @@ export const OwnerDashboard: React.FC = () => {
   }, [loadSummary]);
 
   useEffect(() => {
+    if (!selectedIncomeBranch) return;
+    let cancelled = false;
+    setBranchIncomeDetail(null);
+    setBranchIncomeError(null);
+    setBranchIncomeLoading(true);
+
+    const loadBranchIncomeDetail = async () => {
+      try {
+        const { data, error: rpcError } = await supabase.rpc("get_owner_branch_income_detail", {
+          p_branch_id: selectedIncomeBranch.id,
+          p_start_date: range.startDate,
+          p_end_date: range.endDate
+        });
+        if (rpcError) throw new Error(`Gagal memuat rincian pemasukan: ${rpcError.message}`);
+        if (!isOwnerBranchIncomeDetail(data) || data.branchId !== selectedIncomeBranch.id) {
+          throw new Error("Format rincian pemasukan cabang dari server tidak valid.");
+        }
+        if (!cancelled) setBranchIncomeDetail(data);
+      } catch (loadError: unknown) {
+        if (!cancelled) {
+          setBranchIncomeError(loadError instanceof Error
+            ? loadError.message
+            : "Gagal memuat rincian pemasukan cabang.");
+        }
+      } finally {
+        if (!cancelled) setBranchIncomeLoading(false);
+      }
+    };
+
+    void loadBranchIncomeDetail();
+    return () => {
+      cancelled = true;
+    };
+  }, [range.endDate, range.startDate, selectedIncomeBranch]);
+
+  useEffect(() => {
     const manifest = document.createElement("link");
     manifest.rel = "manifest";
     manifest.href = "/owner.webmanifest";
     document.head.appendChild(manifest);
     const originalThemeColor = document.querySelector('meta[name="theme-color"]')?.getAttribute("content") || null;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#173d35");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#123b5e");
     const originalTitle = document.title;
     document.title = "Ringkasan Owner | Lala Dentist";
 
@@ -221,7 +311,7 @@ export const OwnerDashboard: React.FC = () => {
   const totals = summary?.totals;
   const metricCards = [
     { label: "Booking", value: formatCount(totals?.bookings || 0), icon: CalendarDays, tone: "text-blue-700 bg-blue-50" },
-    { label: "Kunjungan", value: formatCount(totals?.visits || 0), icon: Users, tone: "text-teal-700 bg-teal-50" },
+    { label: "Kunjungan", value: formatCount(totals?.visits || 0), icon: Users, tone: "text-sky-800 bg-sky-100" },
     { label: "Sisa invoice", value: formatMoney(totals?.outstanding || 0), icon: TrendingUp, tone: "text-amber-700 bg-amber-50" },
     { label: "Antrean aktif", value: formatCount(totals?.activeQueue || 0), icon: Users, tone: "text-violet-700 bg-violet-50" },
     { label: "Treatment terbuka", value: formatCount(totals?.openTreatments || 0), icon: CheckCircle2, tone: "text-cyan-700 bg-cyan-50" },
@@ -254,8 +344,8 @@ export const OwnerDashboard: React.FC = () => {
   const signInOutText = currentUser?.name || "Owner";
 
   return (
-    <main className="min-h-screen bg-[#f8f7f3] pb-8 text-slate-900">
-      <header className="sticky top-0 z-10 border-b border-[#d1bd8c]/25 bg-[#173d35] px-4 py-3.5 text-white shadow-sm sm:px-6">
+    <main id="owner-dashboard" className="min-h-screen bg-[#f3f0e7] pb-8 text-slate-900">
+      <header className="owner-theme-header sticky top-0 z-10 border-b border-[#9ec7e2]/30 px-4 py-3.5 text-white shadow-sm sm:px-6">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <img
@@ -281,7 +371,7 @@ export const OwnerDashboard: React.FC = () => {
       </header>
 
       <div className="mx-auto max-w-5xl space-y-4 px-4 py-5 sm:space-y-5 sm:px-6">
-        <section className="flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-[#e9e3d4] bg-white/90 p-3.5 shadow-sm sm:p-4">
+        <section className="owner-dialog-surface flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-[#bfd3e4] p-3.5 shadow-sm sm:p-4">
           <div>
             <label htmlFor="owner-period" className="mb-1.5 block text-xs font-semibold text-slate-600">Periode</label>
             <div className="relative">
@@ -289,7 +379,7 @@ export const OwnerDashboard: React.FC = () => {
                 id="owner-period"
                 value={period}
                 onChange={(event) => setPeriod(event.target.value as DashboardPeriod)}
-                className="min-w-44 appearance-none rounded-xl border border-[#e4dfd2] bg-[#fffefa] py-2.5 pl-3 pr-9 text-sm font-semibold shadow-sm outline-none focus:border-emerald-700"
+                className="min-w-44 appearance-none rounded-xl border border-[#e4dfd2] bg-[#fffefa] py-2.5 pl-3 pr-9 text-sm font-semibold shadow-sm outline-none focus:border-sky-700"
               >
                 <option value="today">Hari ini</option>
                 <option value="7days">7 hari terakhir</option>
@@ -320,29 +410,66 @@ export const OwnerDashboard: React.FC = () => {
         )}
 
         <section aria-label="Pembayaran diterima pada periode pilihan">
-          <article className="relative overflow-hidden rounded-2xl border border-[#bca66c]/45 bg-gradient-to-br from-[#173d35] via-[#1d4b40] to-[#285a4a] p-5 text-white shadow-[0_12px_30px_rgba(23,61,53,0.12)] sm:p-6">
+          <article className="owner-income-glow relative overflow-hidden rounded-2xl border border-[#9ec7e2]/45 p-5 text-white shadow-[0_12px_30px_rgba(18,59,94,0.22)] sm:p-6">
             <div className="pointer-events-none absolute -right-10 -top-14 h-44 w-44 rounded-full border border-white/10" />
-            <div className="pointer-events-none absolute -right-1 -top-5 h-28 w-28 rounded-full border border-[#d8c28c]/20" />
+            <div className="pointer-events-none absolute -right-1 -top-5 h-28 w-28 rounded-full border border-[#a9d8fa]/25" />
             <div className="relative flex items-start justify-between gap-3">
               <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.17em] text-[#e2d3ab]">Pembayaran diterima</p>
+                <p className="text-[10px] font-bold uppercase tracking-[0.17em] text-[#e2d3ab]">Total pemasukan</p>
                 <p className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">{loading ? "…" : formatMoney(totals?.collected || 0)}</p>
                 <p className="mt-1.5 text-[11px] text-emerald-50/75">
                   {period === "today" ? "Hari ini" : `${formatDate(range.startDate)} – ${formatDate(range.endDate)}`}
                 </p>
               </div>
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#dfca91]/30 bg-white/10">
-                <CreditCard className="h-5 w-5 text-[#ead7a4]" />
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#a9d8fa]/30 bg-white/10">
+                <CreditCard className="h-5 w-5 text-[#c5e7ff]" />
               </div>
             </div>
           </article>
+        </section>
+
+        <section aria-labelledby="owner-branch-income-title" className="owner-dialog-surface rounded-2xl border border-[#bfd3e4] p-4 shadow-sm sm:p-5">
+          <div className="mb-4">
+            <h2 id="owner-branch-income-title" className="text-sm font-bold text-[#243c34]">Rincian pemasukan per cabang</h2>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Pembayaran berhasil pada {formatDate(range.startDate)} – {formatDate(range.endDate)}. Klik cabang untuk melihat rincian harian dan metode pembayaran.
+            </p>
+          </div>
+          {loading && !summary ? (
+            <div className="grid gap-3 sm:grid-cols-2" aria-label="Memuat pemasukan per cabang">
+              <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+              <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+            </div>
+          ) : summary?.branches.length ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {summary.branches.map((branch) => (
+                <button
+                  key={branch.id}
+                  type="button"
+                  onClick={() => setSelectedIncomeBranch({ id: branch.id, name: branch.name })}
+                  aria-haspopup="dialog"
+                  className="flex items-center justify-between gap-3 rounded-xl border border-[#dfe5df] bg-white p-3.5 text-left transition hover:border-[#a8c8df] hover:bg-[#f7fbff] focus:outline-none focus:ring-2 focus:ring-[#2879b8] focus:ring-offset-2"
+                >
+                  <span className="text-sm font-semibold text-slate-700">{branch.name}</span>
+                  <span className="flex items-center gap-2">
+                    <span className="text-right text-sm font-bold text-[#171a17]">{formatMoney(branch.collected)}</span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[#65816d]" />
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
+              Tidak ada cabang aktif untuk ditampilkan.
+            </div>
+          )}
         </section>
 
         <OwnerDailyCashReport />
 
         <section aria-label="Ringkasan operasional semua cabang" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {metricCards.map(({ label, value, icon: Icon, tone }) => (
-            <article key={label} className="rounded-2xl border border-[#e9e3d4] bg-white p-3.5 shadow-sm sm:p-4">
+            <article key={label} className="rounded-2xl border border-[#dfe5e8] bg-white p-3.5 shadow-sm sm:p-4">
               <div className={`mb-3 flex h-9 w-9 items-center justify-center rounded-xl ${tone}`}>
                 <Icon className="h-[18px] w-[18px]" />
               </div>
@@ -352,7 +479,7 @@ export const OwnerDashboard: React.FC = () => {
           ))}
         </section>
 
-        <section aria-labelledby="owner-weekly-trend-title" className="rounded-2xl border border-[#e9e3d4] bg-white p-4 shadow-sm sm:p-5">
+        <section aria-labelledby="owner-weekly-trend-title" className="owner-dialog-surface rounded-2xl border border-[#bfd3e4] p-4 shadow-sm sm:p-5">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#927638]">Tren mingguan</p>
@@ -417,11 +544,11 @@ export const OwnerDashboard: React.FC = () => {
           </p>
         </section>
 
-        <section className="rounded-2xl border border-[#e9e3d4] bg-white p-4 shadow-sm sm:p-5">
+        <section className="owner-dialog-surface rounded-2xl border border-[#bfd3e4] p-4 shadow-sm sm:p-5">
           <div className="mb-4 flex items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-bold">Perbandingan Cabang</h2>
-              <p className="mt-1 text-[11px] text-slate-500">Angka periode pilihan serta status operasional dan stok saat ini.</p>
+              <h2 className="text-sm font-bold">Ringkasan Operasional Cabang</h2>
+              <p className="mt-1 text-[11px] text-slate-500">Aktivitas periode pilihan serta status operasional dan stok saat ini.</p>
             </div>
             <Building2 className="h-5 w-5 text-[#8d743c]" />
           </div>
@@ -434,7 +561,7 @@ export const OwnerDashboard: React.FC = () => {
           ) : summary?.branches.length ? (
             <div className="space-y-3">
               {summary.branches.map((branch) => (
-                <article key={branch.id} className="rounded-xl border border-slate-200 p-3.5">
+                <article key={branch.id} className="rounded-xl border border-[#dfe5e8] bg-white p-3.5">
                   <div className="mb-3 flex items-center justify-between gap-3">
                     <h3 className="text-sm font-bold">{branch.name}</h3>
                     <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-semibold text-slate-600">
@@ -443,7 +570,6 @@ export const OwnerDashboard: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs sm:grid-cols-4">
                     <BranchMetric label="Booking" value={formatCount(branch.bookings)} />
-                    <BranchMetric label="Pembayaran" value={formatMoney(branch.collected)} />
                     <BranchMetric label="Sisa invoice" value={formatMoney(branch.outstanding)} />
                     <BranchMetric label="Antrean aktif" value={formatCount(branch.activeQueue)} />
                     <BranchMetric label="Treatment terbuka" value={formatCount(branch.openTreatments)} />
@@ -459,7 +585,7 @@ export const OwnerDashboard: React.FC = () => {
           )}
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-3.5 text-[11px] leading-5 text-slate-500">
+        <section className="owner-dialog-surface rounded-xl border border-[#bfd3e4] p-3.5 text-[11px] leading-5 text-slate-500">
           <p><strong className="text-slate-700">Pembayaran diterima</strong> dihitung dari transaksi berhasil pada periode yang dipilih.</p>
           <p><strong className="text-slate-700">Sisa invoice</strong> menunjukkan saldo tersisa saat ini pada invoice yang dibuat dalam periode tersebut.</p>
           <p><strong className="text-slate-700">Antrean aktif dan treatment terbuka</strong> menunjukkan status saat dashboard dimuat, tidak dibatasi periode.</p>
@@ -473,7 +599,137 @@ export const OwnerDashboard: React.FC = () => {
           </p>
         )}
       </div>
+      {selectedIncomeBranch && (
+        <OwnerBranchIncomeDialog
+          branchName={selectedIncomeBranch.name}
+          startDate={range.startDate}
+          endDate={range.endDate}
+          detail={branchIncomeDetail}
+          loading={branchIncomeLoading}
+          error={branchIncomeError}
+          onClose={closeBranchIncomeDetail}
+        />
+      )}
     </main>
+  );
+};
+
+interface OwnerBranchIncomeDialogProps {
+  branchName: string;
+  startDate: string;
+  endDate: string;
+  detail: OwnerBranchIncomeDetail | null;
+  loading: boolean;
+  error: string | null;
+  onClose: () => void;
+}
+
+const OwnerBranchIncomeDialog: React.FC<OwnerBranchIncomeDialogProps> = ({
+  branchName,
+  startDate,
+  endDate,
+  detail,
+  loading,
+  error,
+  onClose
+}) => {
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  const paymentMethods: Array<{ label: string; key: "cash" | "qris" | "edc" | "transfer" }> = [
+    { label: "Tunai", key: "cash" },
+    { label: "QRIS", key: "qris" },
+    { label: "EDC", key: "edc" },
+    { label: "Transfer", key: "transfer" }
+  ];
+  const daysWithIncome = detail?.days.filter((day) => day.total > 0).slice().reverse() || [];
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/50 p-4">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="owner-branch-income-dialog-title"
+        className="owner-dialog-surface max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#bfd3e4] shadow-2xl"
+      >
+        <header className="owner-dialog-header sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-white/20 px-4 py-4 text-white sm:px-5">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-blue-100">Rincian penghasilan cabang</p>
+            <h2 id="owner-branch-income-dialog-title" className="mt-1 text-base font-bold text-white">{branchName}</h2>
+            <p className="mt-1 text-xs text-blue-100/80">{formatDate(startDate)} – {formatDate(endDate)}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup rincian penghasilan"
+            className="rounded-lg p-2 text-blue-50 transition hover:bg-white/10 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-200"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </header>
+
+        <div className="space-y-5 p-4 sm:p-5">
+          {error && (
+            <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+              {error}
+            </div>
+          )}
+          {loading && (
+            <div className="h-24 animate-pulse rounded-xl bg-[#edf3ee]" aria-label="Memuat rincian penghasilan" />
+          )}
+          {!loading && detail && (
+            <>
+              <section aria-label="Total penghasilan menurut metode pembayaran">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <h3 className="text-sm font-bold text-slate-800">Total pemasukan</h3>
+                  <p className="text-lg font-bold text-[#171a17]">{formatMoney(detail.totals.total)}</p>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {paymentMethods.map((method) => (
+                    <article key={method.key} className="rounded-xl border border-[#dfe5e8] bg-white p-3">
+                      <p className="text-xs font-medium text-slate-600">{method.label}</p>
+                      <p className="mt-1 break-words text-sm font-bold text-[#171a17]">{formatMoney(detail.totals[method.key])}</p>
+                    </article>
+                  ))}
+                </div>
+              </section>
+
+              <section aria-labelledby="owner-branch-income-days-title">
+                <h3 id="owner-branch-income-days-title" className="mb-2 text-sm font-bold text-slate-800">Rincian harian</h3>
+                {daysWithIncome.length ? (
+                  <div className="space-y-2">
+                    {daysWithIncome.map((day) => (
+                      <article key={day.date} className="rounded-xl border border-[#e5e9e6] bg-white p-3">
+                        <div className="mb-2 flex items-center justify-between gap-3">
+                          <h4 className="text-xs font-semibold text-slate-700">{formatDate(day.date)}</h4>
+                          <p className="text-sm font-bold text-[#171a17]">{formatMoney(day.total)}</p>
+                        </div>
+                        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-4">
+                          {paymentMethods.map((method) => (
+                            <p key={method.key} className="text-[10px] text-slate-500">
+                              {method.label}: <span className="font-semibold text-[#171a17]">{formatMoney(day[method.key])}</span>
+                            </p>
+                          ))}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="rounded-xl bg-[#f5f7f5] px-4 py-6 text-center text-sm text-slate-500">
+                    Tidak ada pemasukan pada periode ini.
+                  </p>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+      </section>
+    </div>
   );
 };
 
@@ -528,14 +784,14 @@ const WeeklyTrendCard: React.FC<WeeklyTrendCardProps> = ({
           <p className="mt-1 text-[10px] text-slate-500">{formatValue(currentTotal)} minggu ini</p>
         </div>
         <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-bold ${
-          currentTotal >= previousTotal ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"
+          currentTotal >= previousTotal ? "bg-sky-100 text-sky-900" : "bg-amber-50 text-amber-800"
         }`}>
           {change}
         </span>
       </div>
       <div className="mt-3 flex items-center gap-3 text-[9px] text-slate-500">
         <span className="inline-flex items-center gap-1">
-          <span className="h-2 w-2 rounded-sm bg-[#23604c]" />
+          <span className="h-2 w-2 rounded-sm bg-[#2879b8]" />
           Minggu ini
         </span>
         <span className="inline-flex items-center gap-1">
@@ -572,7 +828,7 @@ const WeeklyTrendCard: React.FC<WeeklyTrendCardProps> = ({
                 width="10"
                 height={Math.max(currentHeight, point.currentValue > 0 ? 2 : 0)}
                 rx="3"
-                fill="#23604c"
+                fill="#2879b8"
               >
                 <title>{`${formatPeriod(point.date)}: ${formatValue(point.currentValue)}`}</title>
               </rect>

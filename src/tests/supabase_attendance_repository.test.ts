@@ -204,6 +204,59 @@ describe("Supabase attendance repository", () => {
     expect(attendance.checkOutCorrectionStatus).toBe("APPROVED");
   });
 
+  it("requests a correction for a recorded check-out through the staff-owned RPC", async () => {
+    const requestRow = {
+      ...attendanceRow,
+      actual_check_out_at: "2026-10-16T06:00:00.000Z",
+      check_out_correction_status: "PENDING",
+      check_out_correction_requested_check_out_at: "2026-10-16T13:11:00.000Z"
+    };
+    const rpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({
+      data: requestRow as any,
+      error: null
+    } as any);
+
+    const attendance = await attendanceRepo.requestCheckOutCorrection({
+      attendanceId: "attendance-1",
+      checkOutAt: "2026-10-16T13:11:00.000Z",
+      reason: "Pulang tercatat terlalu awal"
+    }, undefined, "staff-1");
+
+    expect(rpc).toHaveBeenCalledWith("request_staff_attendance_checkout_correction", {
+      p_attendance_id: "attendance-1",
+      p_requested_check_out_at: "2026-10-16T13:11:00.000Z",
+      p_reason: "Pulang tercatat terlalu awal"
+    });
+    expect(attendance.checkOutCorrectionStatus).toBe("PENDING");
+    expect(attendance.checkOutCorrectionRequestedCheckOutAt).toBe("2026-10-16T13:11:00.000Z");
+  });
+
+  it("corrects a historical schedule snapshot through the Super Admin RPC", async () => {
+    const correctedRow = {
+      ...attendanceRow,
+      scheduled_end_at: "19:00",
+      actual_check_out_at: "2026-10-16T12:15:00.000Z"
+    };
+    const rpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({
+      data: correctedRow as any,
+      error: null
+    } as any);
+
+    const attendance = await attendanceRepo.correctScheduledEndTime({
+      attendanceId: "attendance-1",
+      scheduledEndAt: "19:00",
+      reason: "Jadwal yang benar adalah pukul 19:00."
+    });
+
+    expect(rpc).toHaveBeenCalledWith("correct_staff_attendance_scheduled_end", {
+      p_attendance_id: "attendance-1",
+      p_scheduled_end_at: "19:00",
+      p_reason: "Jadwal yang benar adalah pukul 19:00."
+    });
+    expect(attendance.scheduledEndAt).toBe("19:00");
+    expect(attendance.actualCheckOutAt).toBe("2026-10-16T12:15:00.000Z");
+  });
+
   it("persists staff absence through the secure RPC", async () => {
     const absenceRow = {
       ...attendanceRow,

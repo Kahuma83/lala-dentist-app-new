@@ -38,4 +38,15 @@ describe("Owner weekly activity trend", () => {
     expect(dashboard).toContain("Minggu ini");
     expect(dashboard).toContain("Minggu lalu");
   });
+
+  it("opens the Owner dashboard with the current month-to-date range", () => {
+    expect(dashboard).toContain('useState<DashboardPeriod>("month")');
+    expect(dashboard).toMatch(/if \(period === "today"\).*if \(period === "7days"\).*return \{ startDate: `\$\{endDate\.slice\(0, 7\)\}-01`, endDate \};/s);
+  });
+
+  it("shows each branch's collected payments for the selected date range", () => {
+    expect(dashboard).toContain("Rincian pemasukan per cabang");
+    expect(dashboard).toContain("Pembayaran berhasil pada");
+    expect(dashboard).toMatch(/summary\.branches\.map\(\(branch\) => \([\s\S]*?formatMoney\(branch\.collected\)/);
+  });
 });

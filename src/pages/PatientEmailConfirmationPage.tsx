@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { CheckCircle2, MailCheck } from "lucide-react";
 import { useRouter } from "../components/Router";
 import { AuthService } from "../services/authService";
+import { getPatientLoginPath } from "../utils/patientReferral";
 
 type ConfirmationState = "ready" | "confirming" | "confirmed" | "invalid" | "error";
 
@@ -12,7 +13,8 @@ export const PatientEmailConfirmationPage: React.FC = () => {
     const tokenHash = params.get("token_hash") || "";
     return {
       tokenHash,
-      valid: params.get("type") === "signup" && !!tokenHash
+      valid: params.get("type") === "signup" && !!tokenHash,
+      loginPath: getPatientLoginPath(window.location.search)
     };
   });
   const [state, setState] = useState<ConfirmationState>(confirmation.valid ? "ready" : "invalid");
@@ -50,7 +52,7 @@ export const PatientEmailConfirmationPage: React.FC = () => {
         </h1>
         <p className="mt-3 text-sm leading-relaxed text-slate-600">
           {isConfirmed
-            ? "Alamat email Anda sudah dikonfirmasi. Lanjutkan ke portal pasien untuk masuk."
+            ? "Alamat email Anda sudah dikonfirmasi. Lanjutkan masuk untuk membuka form booking."
             : isInvalid
               ? "Tautan verifikasi tidak lengkap atau tidak valid. Minta tautan verifikasi baru dari halaman masuk pasien."
               : "Untuk menyelesaikan pendaftaran, tekan tombol di bawah. Email Anda belum diverifikasi sampai Anda menekan tombol ini."}
@@ -74,7 +76,7 @@ export const PatientEmailConfirmationPage: React.FC = () => {
         ) : (
           <button
             type="button"
-            onClick={() => navigate("/patient/login")}
+            onClick={() => navigate(confirmation.loginPath)}
             className="mt-6 w-full rounded-lg bg-[#a47b24] px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#8f691d]"
           >
             {isConfirmed ? "Lanjut ke portal pasien" : "Kembali ke halaman masuk"}

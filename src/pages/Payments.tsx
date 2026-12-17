@@ -8,6 +8,7 @@ import {
   Invoice,
   JournalEntry,
   JournalSourceType,
+  JournalStatus,
   ClinicBranding,
   TreatmentJob
 } from "../types/domain";
@@ -26,7 +27,8 @@ import {
   RefreshCw,
   Printer,
   Undo2,
-  AlertTriangle
+  AlertTriangle,
+  Pencil
 } from "lucide-react";
 import { ReceiptDocumentModal } from "../components/documents/ReceiptDocumentModal";
 import { getInvoiceDoctorName } from "../utils/receiptUtils";
@@ -53,6 +55,8 @@ export const Payments: React.FC = () => {
   const [payments, setPayments] = useState<PaymentTransaction[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [patients, setPatients] = useState<any[]>([]);
+  const [patientNamesById, setPatientNamesById] = useState<Record<string, string>>({});
+  const [patientLookupError, setPatientLookupError] = useState<string | null>(null);
   const [branches, setBranches] = useState<any[]>([]);
   const [treatments, setTreatments] = useState<TreatmentJob[]>([]);
   const [journals, setJournals] = useState<JournalEntry[]>([]);
@@ -67,6 +71,12 @@ export const Payments: React.FC = () => {
   const [reversalReason, setReversalReason] = useState("");
   const [isReversing, setIsReversing] = useState(false);
   const [reversalError, setReversalError] = useState<string | null>(null);
+  const [paymentToCorrect, setPaymentToCorrect] = useState<PaymentTransaction | null>(null);
+  const [correctionMethod, setCorrectionMethod] = useState<PaymentMethod>(PaymentMethod.QRIS);
+  const [correctionReference, setCorrectionReference] = useState("");
+  const [correctionReason, setCorrectionReason] = useState("");
+  const [isCorrecting, setIsCorrecting] = useState(false);
+  const [correctionError, setCorrectionError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [methodFilter, setMethodFilter] = useState<string>("ALL");
@@ -74,6 +84,8 @@ export const Payments: React.FC = () => {
 
   const loadData = async () => {
     setLoading(true);
+    setPatientNamesById({});
+    setPatientLookupError(null);
     try {
       const results = await Promise.allSettled([
         paymentRepo.getPayments(currentUser?.role, currentUser?.branchId),
@@ -92,6 +104,36 @@ export const Payments: React.FC = () => {
       const [pmtRes, invRes, patRes, bRes, jRes, brandRes, trRes] = results;
       if (pmtRes.status === "fulfilled") setPayments(pmtRes.value);
       if (invRes.status === "fulfilled") setInvoices(invRes.value);
+      if (pmtRes.status === "fulfilled" && invRes.status === "fulfilled") {
+        const paymentInvoiceIds = new Set(pmtRes.value.map((payment) => payment.invoiceId));
+        const patientIds = Array.from(new Set(
+          invRes.value
+            .filter((invoice) => paymentInvoiceIds.has(invoice.id))
+            .map((invoice) => invoice.patientId)
+            .filter(Boolean)
+        ));
+
+        try {
+          const batchSize = 100;
+          const patientNameBatches = await Promise.all(
+            Array.from({ length: Math.ceil(patientIds.length / batchSize) }, (_, index) =>
+              patientRepo.getPatientNamesByIds(
+                patientIds.slice(index * batchSize, (index + 1) * batchSize),
+                currentUser?.role
+              )
+            )
+          );
+          const patientNames = patientNameBatches.flat().flatMap((patient) => {
+            const name = patient.fullName?.trim() || patient.name?.trim();
+            return name ? [[patient.id, name] as const] : [];
+          });
+          setPatientNamesById(Object.fromEntries(patientNames));
+        } catch (error) {
+          const detail = error instanceof Error ? ` ${error.message}` : "";
+          setPatientLookupError(`Gagal memuat nama pasien pembayaran.${detail}`);
+          console.error("[Payments] Failed to load patient names for payments:", error);
+        }
+      }
       if (patRes.status === "fulfilled") setPatients(patRes.value);
       if (bRes.status === "fulfilled") setBranches(bRes.value);
       if (jRes.status === "fulfilled") setJournals(jRes.value);
@@ -115,6 +157,10 @@ export const Payments: React.FC = () => {
       (j) => j.sourceType === JournalSourceType.PAYMENT && j.sourceId === paymentId
     );
     if (!journal) return undefined;
+    const correction = journals.find(
+      (entry) => entry.correctsJournalId === journal.id && entry.status === JournalStatus.POSTED
+    );
+    if (correction) return correction;
     return journals.find((entry) => entry.reversalOfJournalId === journal.id) || journal;
   };
 
@@ -171,6 +217,68 @@ export const Payments: React.FC = () => {
     }
   };
 
+  const handleConfirmCorrectPaymentMethod = async () => {
+    if (!paymentToCorrect) return;
+    if (correctionReason.trim().length < 5 || correctionReason.trim().length > 500) {
+      setCorrectionError("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+      return;
+    }
+    if (correctionReference.trim().length > 100) {
+      setCorrectionError("Nomor referensi maksimal 100 karakter.");
+      return;
+    }
+
+    setIsCorrecting(true);
+    setCorrectionError(null);
+    try {
+      await paymentRepo.correctPaymentMethod(
+        paymentToCorrect.id,
+        correctionMethod,
+        correctionReference.trim() || undefined,
+        correctionReason.trim(),
+        currentUser?.role,
+        currentUser?.branchId
+      );
+
+      const sourceJournal = journals.find(
+        (journal) =>
+          journal.sourceType === JournalSourceType.PAYMENT &&
+          journal.sourceId === paymentToCorrect.id
+      );
+      let postingWarning = "";
+      if (!sourceJournal || sourceJournal.status !== JournalStatus.POSTED) {
+        try {
+          const journal = await accountingPostingService.postPayment(
+            paymentToCorrect.id,
+            currentUser?.role,
+            currentUser?.branchId,
+            currentUser?.name || "Admin"
+          );
+          postingWarning = ` Jurnal ${journal.journalNumber} sudah tersinkronisasi.`;
+        } catch (error: any) {
+          postingWarning = ` Koreksi tersimpan, tetapi jurnal belum tersinkronisasi: ${error.message || "gagal memposting jurnal"}.`;
+        }
+      } else {
+        postingWarning = " Jurnal transaksi telah diperiksa dan penyesuaian akun yang diperlukan sudah dibuat.";
+      }
+
+      await loadData();
+      await refreshData();
+      setPaymentToCorrect(null);
+      setCorrectionReason("");
+      setCorrectionReference("");
+      setSyncMessage({
+        paymentId: paymentToCorrect.id,
+        text: `Metode pembayaran dikoreksi dari ${paymentToCorrect.paymentMethod} ke ${correctionMethod}.${postingWarning}`,
+        isError: postingWarning.includes("belum tersinkronisasi")
+      });
+    } catch (error: any) {
+      setCorrectionError(error.message || "Gagal mengoreksi metode pembayaran.");
+    } finally {
+      setIsCorrecting(false);
+    }
+  };
+
   useEffect(() => {
     loadData();
   }, [currentUser]);
@@ -186,8 +294,12 @@ export const Payments: React.FC = () => {
   };
 
   const getPatientNameForInvoice = (invoiceId: string) => {
-    const p = getPatientForInvoice(invoiceId);
-    return p ? p.fullName : "Pasien";
+    const invoice = getInvoice(invoiceId);
+    if (!invoice) return "Pasien";
+    const patientName = patientNamesById[invoice.patientId];
+    if (patientName) return patientName;
+    const patient = getPatientForInvoice(invoiceId);
+    return patient?.fullName || patient?.name || "Pasien";
   };
 
   const getBranchForInvoice = (invoiceId: string) => {
@@ -353,6 +465,12 @@ export const Payments: React.FC = () => {
         </div>
       </div>
 
+      {patientLookupError && (
+        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          {patientLookupError}
+        </div>
+      )}
+
       {/* Filter Bar */}
       <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-md">
@@ -482,6 +600,15 @@ export const Payments: React.FC = () => {
                             Ref: {p.referenceNumber}
                           </div>
                         )}
+                        {p.methodCorrectedAt && p.previousPaymentMethod && (
+                          <div
+                            className="mt-1 max-w-48 text-[10px] text-amber-700"
+                            title={p.methodCorrectionReason}
+                          >
+                            Dikoreksi dari {p.previousPaymentMethod}
+                            {p.previousReferenceNumber ? ` (Ref: ${p.previousReferenceNumber})` : ""}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-right font-bold text-slate-900">
                         Rp {p.amount.toLocaleString("id-ID")}
@@ -532,6 +659,23 @@ export const Payments: React.FC = () => {
                       </td>
                       <td className="py-3.5 px-4 text-center">
                         <div className="flex items-center justify-center gap-1.5">
+                          {p.status === "SUCCESS"
+                            && !p.methodCorrectedAt
+                            && (currentUser?.role === UserRole.SUPER_ADMIN || currentUser?.role === UserRole.BRANCH_ADMIN) && (
+                            <button
+                              onClick={() => {
+                                setCorrectionError(null);
+                                setCorrectionMethod(p.paymentMethod === PaymentMethod.CASH ? PaymentMethod.QRIS : PaymentMethod.CASH);
+                                setCorrectionReference("");
+                                setCorrectionReason("");
+                                setPaymentToCorrect(p);
+                              }}
+                              className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
+                              title="Koreksi metode pembayaran"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             onClick={() => handleOpenReceipt(p)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 transition-colors"
@@ -657,6 +801,121 @@ export const Payments: React.FC = () => {
               >
                 <Undo2 className="w-3.5 h-3.5" />
                 <span>{isReversing ? "Memproses pembatalan..." : "Batalkan & Balikkan Pembayaran"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {paymentToCorrect && (
+        <div className="fixed inset-0 z-[71] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 space-y-4">
+            <div className="flex items-center gap-3 text-indigo-600">
+              <div className="p-2.5 bg-indigo-50 rounded-xl">
+                <Pencil className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-bold text-slate-900 text-base">Koreksi Metode Pembayaran</h3>
+                <p className="text-xs text-slate-500">Untuk kesalahan pencatatan metode, bukan pengembalian dana</p>
+              </div>
+            </div>
+
+            {correctionError && (
+              <div role="alert" className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl font-medium">
+                {correctionError}
+              </div>
+            )}
+
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-100 text-xs space-y-2">
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500">No. Kwitansi:</span>
+                <span className="font-mono font-bold text-slate-900">{paymentToCorrect.receiptNumber || "Belum tersedia"}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Nominal:</span>
+                <span className="font-bold text-slate-900">Rp {paymentToCorrect.amount.toLocaleString("id-ID")}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Metode saat ini:</span>
+                <span className="font-medium text-slate-800">{paymentToCorrect.paymentMethod}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Pasien:</span>
+                <span className="font-medium text-slate-800">{getPatientNameForInvoice(paymentToCorrect.invoiceId)}</span>
+              </div>
+            </div>
+
+            <label className="block text-xs font-semibold text-slate-700">
+              Metode yang benar
+              <select
+                value={correctionMethod}
+                onChange={(event) => setCorrectionMethod(event.target.value as PaymentMethod)}
+                className="mt-1 w-full rounded-xl border border-slate-200 bg-white p-3 text-xs font-normal text-slate-800 focus:border-indigo-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-100"
+              >
+                {[
+                  [PaymentMethod.CASH, "Tunai (Cash)"],
+                  [PaymentMethod.QRIS, "QRIS"],
+                  [PaymentMethod.TRANSFER, "Transfer Bank"],
+                  [PaymentMethod.OTHER, "EDC"]
+                ]
+                  .filter(([method]) => method !== paymentToCorrect.paymentMethod)
+                  .map(([method, label]) => (
+                    <option key={method} value={method}>{label}</option>
+                  ))}
+              </select>
+            </label>
+
+            <label className="block text-xs font-semibold text-slate-700">
+              Nomor referensi QRIS / bank (opsional)
+              <input
+                value={correctionReference}
+                onChange={(event) => setCorrectionReference(event.target.value)}
+                maxLength={100}
+                className="mt-1 w-full rounded-xl border border-slate-200 p-3 text-xs font-normal text-slate-800 focus:border-indigo-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-100"
+                placeholder="Masukkan nomor referensi transaksi bila tersedia"
+              />
+            </label>
+
+            <label className="block text-xs font-semibold text-slate-700">
+              Alasan koreksi
+              <textarea
+                value={correctionReason}
+                onChange={(event) => setCorrectionReason(event.target.value)}
+                maxLength={500}
+                rows={3}
+                placeholder="Contoh: Salah pilih Cash; pembayaran sebenarnya diterima melalui QRIS"
+                className="mt-1 w-full resize-y rounded-xl border border-slate-200 p-3 text-xs font-normal text-slate-800 focus:border-indigo-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-100"
+              />
+              <span className="mt-1 block text-right text-[10px] font-normal text-slate-400">
+                {correctionReason.trim().length}/500
+              </span>
+            </label>
+
+            <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              Pembayaran tidak dibatalkan atau ditandai REFUNDED. Metode lama dan alasan tersimpan sebagai jejak koreksi; jika jurnal sudah diposting, sistem membuat jurnal penyesuaian akun.
+            </p>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPaymentToCorrect(null);
+                  setCorrectionReason("");
+                  setCorrectionReference("");
+                }}
+                disabled={isCorrecting}
+                className="px-4 py-2 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 transition-colors disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCorrectPaymentMethod}
+                disabled={isCorrecting || correctionReason.trim().length < 5 || correctionReason.trim().length > 500}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>{isCorrecting ? "Menyimpan koreksi..." : "Simpan Koreksi"}</span>
               </button>
             </div>
           </div>

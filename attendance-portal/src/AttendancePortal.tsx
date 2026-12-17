@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ClipboardList,
   Clock3,
+  Copy,
   Download,
   Home,
   HandCoins,
@@ -22,7 +23,8 @@ import {
   Timer,
   UserRound,
   Upload,
-  WalletCards
+  WalletCards,
+  X
 } from "lucide-react";
 import { User } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "../../src/lib/supabase";
@@ -36,6 +38,7 @@ import {
   getGeofenceDistanceMeters,
   isWithinAttendanceGeofence
 } from "../../src/utils/attendanceGeofence";
+import { isValidReferralStaffId } from "../../src/utils/patientReferral";
 import { loadOwnStaffProfilePhoto, uploadStaffProfilePhoto } from "../../src/utils/staffProfilePhoto";
 import {
   getDoctorChatUnreadCount,
@@ -67,6 +70,7 @@ type AttendanceRow = {
   late_minutes: number;
   check_out_correction_status: "PENDING" | "APPROVED" | "RESOLVED" | null;
   check_out_correction_reason: string | null;
+  check_out_correction_requested_check_out_at: string | null;
 };
 type StaffContext = {
   branchId: string | null;
@@ -201,7 +205,7 @@ function getInitialPasswordView(): PasswordView {
 const allowedRoles: StaffRole[] = ["BRANCH_ADMIN", "DOCTOR", "DOCTOR_ASSISTANT", "OB"];
 const fiveDayScheduleRoles: StaffRole[] = ["BRANCH_ADMIN", "DOCTOR_ASSISTANT"];
 const legacyAttendanceColumns = "id,branch_id,date,attendance_status,scheduled_start_at,scheduled_end_at,actual_check_in_at,actual_check_out_at,late_minutes";
-const attendanceColumns = `${legacyAttendanceColumns},check_out_correction_status,check_out_correction_reason`;
+const attendanceColumns = `${legacyAttendanceColumns},check_out_correction_status,check_out_correction_reason,check_out_correction_requested_check_out_at`;
 const portalTabs: { id: PortalTab; label: string; icon: typeof Home }[] = [
   { id: "home", label: "Beranda", icon: Home },
   { id: "attendance", label: "Absensi", icon: BadgeCheck },
@@ -465,7 +469,11 @@ function parseSavedAttendance(data: unknown, action: AttendanceAction, branchId:
       : null,
     check_out_correction_reason: typeof row.check_out_correction_reason === "string"
       ? row.check_out_correction_reason
-      : null
+      : null,
+    check_out_correction_requested_check_out_at:
+      typeof row.check_out_correction_requested_check_out_at === "string"
+        ? row.check_out_correction_requested_check_out_at
+        : null
   };
 }
 
@@ -535,6 +543,8 @@ export function AttendancePortal() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [attendanceSuccess, setAttendanceSuccess] = useState<AttendanceAction | null>(null);
   const [correctionSchemaAvailable, setCorrectionSchemaAvailable] = useState(true);
+  const [referralLinkCopied, setReferralLinkCopied] = useState(false);
+  const [referralCopyError, setReferralCopyError] = useState<string | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const profilePhotoInput = useRef<HTMLInputElement>(null);
   const pendingAction = useRef<AttendanceAction | null>(null);
@@ -586,6 +596,31 @@ export function AttendancePortal() {
     currentBranch.geofence_longitude != null &&
     currentBranch.geofence_radius_meters != null
   );
+  const canShareReferralLink = staffContext !== null
+    && ["BRANCH_ADMIN", "DOCTOR_ASSISTANT"].includes(staffContext.role)
+    && isValidReferralStaffId(staffContext.staffId);
+  const referralLink = canShareReferralLink && staffContext
+    ? `https://laladentist.id/?ref=${encodeURIComponent(staffContext.staffId)}`
+    : "";
+
+  const handleCopyReferralLink = async () => {
+    setReferralLinkCopied(false);
+    setReferralCopyError(null);
+    if (!canShareReferralLink || !referralLink) return;
+    if (!navigator.clipboard?.writeText) {
+      setReferralCopyError("Browser tidak mendukung salin otomatis. Pilih tautan ini lalu salin secara manual.");
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(referralLink);
+      setReferralLinkCopied(true);
+    } catch (copyError: unknown) {
+      setReferralCopyError(copyError instanceof Error
+        ? `Tautan gagal disalin: ${copyError.message}`
+        : "Tautan gagal disalin. Pilih tautan ini lalu salin secara manual.");
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -772,7 +807,8 @@ export function AttendancePortal() {
       .order("date", { ascending: false });
     if (
       historyError?.message.includes("check_out_correction_status") ||
-      historyError?.message.includes("check_out_correction_reason")
+      historyError?.message.includes("check_out_correction_reason") ||
+      historyError?.message.includes("check_out_correction_requested_check_out_at")
     ) {
       const fallbackHistory = await supabase
         .from("attendances")
@@ -787,7 +823,8 @@ export function AttendancePortal() {
       history = (fallbackHistory.data || []).map((row) => ({
         ...row,
         check_out_correction_status: null,
-        check_out_correction_reason: null
+        check_out_correction_reason: null,
+        check_out_correction_requested_check_out_at: null
       }));
       historyError = null;
       setCorrectionSchemaAvailable(false);
@@ -856,6 +893,10 @@ export function AttendancePortal() {
         setStaffContext(null);
         setBranches([]);
         setAttendanceRows([]);
+        setCorrectionAttendance(null);
+        setCorrectionTime("");
+        setCorrectionReason("");
+        setCorrectionError(null);
         setActiveTab("home");
         setScheduleRows([]);
         setDoctorBookingRows([]);
@@ -2004,6 +2045,34 @@ export function AttendancePortal() {
             {(staffContext.role === "BRANCH_ADMIN" || staffContext.role === "DOCTOR_ASSISTANT") && <button type="button" className="portal-shortcut" onClick={() => void handleTabChange("incentives")}><HandCoins /><span><strong>Insentif Saya</strong><small>Lihat insentif referral dan tindakan</small></span></button>}
             <button type="button" className="portal-shortcut" onClick={() => void handleTabChange("payroll")}><WalletCards /><span><strong>Gaji Saya</strong><small>Lihat slip yang sudah disetujui</small></span></button>
           </div>
+          {canShareReferralLink && (
+            <section className="referral-link-card" aria-labelledby="referral-link-heading">
+              <div className="referral-link-heading">
+                <span className="referral-link-icon" aria-hidden="true"><Copy /></span>
+                <div>
+                  <p className="eyebrow">PROMOSI ANDA</p>
+                  <h3 id="referral-link-heading">Bagikan link booking referral</h3>
+                  <p className="referral-link-description">Pasien yang membuka link ini akan membawa referral Anda saat mengajukan booking.</p>
+                </div>
+              </div>
+              <div className="referral-link-actions">
+                <input
+                  type="text"
+                  aria-label="Link booking referral"
+                  className="referral-link-input"
+                  readOnly
+                  value={referralLink}
+                  onFocus={(event) => event.currentTarget.select()}
+                />
+                <button type="button" className="primary-button referral-copy-button" onClick={() => void handleCopyReferralLink()}>
+                  <Copy aria-hidden="true" />
+                  {referralLinkCopied ? "Link tersalin" : "Salin link"}
+                </button>
+              </div>
+              {referralCopyError && <p className="referral-link-feedback error" role="alert">{referralCopyError}</p>}
+              {referralLinkCopied && <p className="referral-link-feedback success" role="status" aria-live="polite">Link referral berhasil disalin.</p>}
+            </section>
+          )}
           <p className="portal-footnote">Menu pegawai menampilkan data dari sistem klinik dan hanya untuk akun Anda.</p>
         </section>
       )}
@@ -2118,7 +2187,14 @@ export function AttendancePortal() {
                 <div className="history-times">
                   <span>Masuk {formatTime(row.actual_check_in_at)}</span>
                   <span>Pulang {formatTime(row.actual_check_out_at)}</span>
-                  {row.check_out_correction_status === "PENDING" && <small className="correction-pending">Menunggu persetujuan koreksi Super Admin</small>}
+                  {row.check_out_correction_status === "PENDING" && (
+                    <small className="correction-pending">
+                      Menunggu persetujuan koreksi Super Admin
+                      {row.check_out_correction_requested_check_out_at
+                        ? ` · diajukan ${formatTime(row.check_out_correction_requested_check_out_at)}`
+                        : ""}
+                    </small>
+                  )}
                   {row.check_out_correction_status === "APPROVED" && <small className="correction-approved">Koreksi disetujui Super Admin</small>}
                   {row.check_out_correction_status === "RESOLVED" && <small>Pulang tercatat langsung di cabang</small>}
                 </div>

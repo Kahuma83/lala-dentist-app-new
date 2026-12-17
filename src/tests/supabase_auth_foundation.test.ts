@@ -77,6 +77,25 @@ describe("Lala Dentist Web Admin - Phase 9A Supabase Auth Foundation Tests", () 
     });
   });
 
+  it("uses the booking referral URL as the patient signup confirmation redirect", async () => {
+    (supabase.auth.signUp as any).mockResolvedValue({
+      data: { user: { id: "patient-auth-id" }, session: null },
+      error: null
+    });
+    const emailRedirectTo = "https://pasien.laladentist.id/patient/confirm?ref=9a7f2a40-927d-4c8f-baf6-a37a414ad024&booking=1";
+
+    await AuthService.registerPatientAccount("patient@example.com", "patient-password", "Pasien Uji", {
+      phone: "08123456789",
+      dateOfBirth: "1990-01-01",
+      gender: "P",
+      address: "Alamat"
+    }, emailRedirectTo);
+
+    expect(supabase.auth.signUp).toHaveBeenCalledWith(expect.objectContaining({
+      options: expect.objectContaining({ emailRedirectTo })
+    }));
+  });
+
   it("explains when patient confirmation email sending is rate limited", async () => {
     (supabase.auth.signUp as any).mockResolvedValue({
       data: { user: null, session: null },

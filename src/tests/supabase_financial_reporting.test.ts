@@ -112,6 +112,8 @@ describe("Supabase financial reporting", () => {
             : table === "payment_transactions"
               ? [{ id: paymentId, receipt_number: "KWT/GEB/202610/0001", invoice_id: invoiceId }]
           : [];
+      let rangeStart = 0;
+      let rangeEnd = rows.length - 1;
       const query = {
         select: vi.fn(() => query),
         eq: vi.fn(() => query),
@@ -120,12 +122,17 @@ describe("Supabase financial reporting", () => {
         lte: vi.fn(() => query),
         order: vi.fn(() => query),
         in: vi.fn(() => query),
+        range: vi.fn((start: number, end: number) => {
+          rangeStart = start;
+          rangeEnd = end;
+          return query;
+        }),
         maybeSingle: vi.fn(async () => ({
           data: table === "dental_branches" ? { name: "Cabang Gebang" } : null,
           error: null
         })),
         then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) =>
-          Promise.resolve({ data: rows, error: null }).then(resolve, reject)
+          Promise.resolve({ data: rows.slice(rangeStart, rangeEnd + 1), error: null }).then(resolve, reject)
       };
       return query;
     });
@@ -158,7 +165,7 @@ describe("Supabase financial reporting", () => {
   it("calculates P&L from posted revenue/expense lines and excludes balance-sheet accounts", async () => {
     const report = await repository.getIncomeStatementReport(
       { branchId: gebangBranchId },
-      UserRole.BRANCH_ADMIN,
+      UserRole.SUPER_ADMIN,
       gebangBranchId
     );
 
@@ -167,6 +174,98 @@ describe("Supabase financial reporting", () => {
     expect(report.totalExpense).toBe(0);
     expect(report.netIncome).toBe(1700000);
     expect(report.revenues).toHaveLength(1);
+    expect(report.dailyRevenues).toEqual([{ date: "2026-10-15", amount: 1700000 }]);
+  });
+
+  it("loads every page of journal lines and groups revenue by journal date", async () => {
+    const manyLedgerRows = Array.from({ length: 1001 }, (_, index) => ({
+      ...ledgerRows[0],
+      id: `line-invoice-revenue-${index}`,
+      journal: {
+        ...ledgerRows[0].journal,
+        journal_date: index < 600 ? "2026-10-14" : "2026-10-15"
+      },
+      credit: 1000
+    }));
+    mockSupabase.from.mockImplementation((table: string) => {
+      const rows = table === "journal_lines"
+        ? manyLedgerRows
+        : table === "chart_of_accounts"
+          ? [revenueAccount, receivableAccount]
+          : [];
+      let rangeStart = 0;
+      let rangeEnd = rows.length - 1;
+      const query = {
+        select: vi.fn(() => query),
+        eq: vi.fn(() => query),
+        neq: vi.fn(() => query),
+        gte: vi.fn(() => query),
+        lte: vi.fn(() => query),
+        order: vi.fn(() => query),
+        in: vi.fn(() => query),
+        range: vi.fn((start: number, end: number) => {
+          rangeStart = start;
+          rangeEnd = end;
+          return query;
+        }),
+        maybeSingle: vi.fn(async () => ({ data: { name: "Cabang Gebang" }, error: null })),
+        then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) =>
+          Promise.resolve({ data: rows.slice(rangeStart, rangeEnd + 1), error: null }).then(resolve, reject)
+      };
+      return query;
+    });
+
+    const report = await repository.getIncomeStatementReport(
+      { branchId: gebangBranchId },
+      UserRole.SUPER_ADMIN,
+      gebangBranchId
+    );
+
+    expect(report.totalRevenue).toBe(1001000);
+    expect(report.dailyRevenues).toEqual([
+      { date: "2026-10-14", amount: 600000 },
+      { date: "2026-10-15", amount: 401000 }
+    ]);
+  });
+
+  it("rejects income statement access for branch admins", async () => {
+    await expect(
+      repository.getIncomeStatementReport(
+        { branchId: gebangBranchId },
+        UserRole.BRANCH_ADMIN,
+        gebangBranchId
+      )
+    ).rejects.toThrow("Akses ditolak");
+  });
+
+  it("limits finance review requests to the branch assigned to branch admins", async () => {
+    await repository.listBranchFinanceReviewRequests(UserRole.BRANCH_ADMIN, gebangBranchId);
+
+    expect(mockSupabase.from).toHaveBeenCalledWith("branch_finance_review_requests");
+    const query = mockSupabase.from.mock.results[0].value;
+    expect(query.eq).toHaveBeenCalledWith("branch_id", gebangBranchId);
+  });
+
+  it("rejects finance review request access or changes for unrelated roles", async () => {
+    await expect(repository.listBranchFinanceReviewRequests(UserRole.DOCTOR, null))
+      .rejects.toThrow("Akses ditolak");
+    await expect(
+      repository.createBranchFinanceReviewRequest(
+        { category: "OTHER", description: "Mohon pemeriksaan." },
+        "Owner",
+        UserRole.SUPER_ADMIN,
+        gebangBranchId
+      )
+    ).rejects.toThrow("Akses ditolak");
+    await expect(
+      repository.updateBranchFinanceReviewRequest(
+        "request-1",
+        "RESOLVED",
+        "Sudah diperiksa.",
+        "Admin",
+        UserRole.BRANCH_ADMIN
+      )
+    ).rejects.toThrow("Akses ditolak");
   });
 
   it("calculates account balances from the matching account's ledger movements", async () => {

@@ -47,6 +47,25 @@ const makeElement = (tag, className, text) => {
   return element;
 };
 
+const referralStaffId = new URLSearchParams(window.location.search).get("ref");
+const isValidReferralStaffId = (value) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value || "");
+
+const applyReferralAttribution = () => {
+  if (!isValidReferralStaffId(referralStaffId)) return;
+  document.querySelectorAll('a[href^="https://pasien.laladentist.id/patient/"]').forEach((link) => {
+    const url = new URL(link.href);
+    if (url.pathname === "/patient-install.html") return;
+    url.searchParams.set("ref", referralStaffId);
+    link.href = url.href;
+  });
+  const referralNote = document.querySelector("#referral-note");
+  if (referralNote) {
+    referralNote.hidden = false;
+    referralNote.textContent = "Tautan rekomendasi staf terdeteksi. Kode referral akan diteruskan saat Anda mengajukan booking.";
+  }
+};
+
 const loadWebsiteContent = async () => {
   const articleSlug = window.location.pathname.match(/^\/artikel\/([^/]+)\/?$/)?.[1];
   try {
@@ -74,9 +93,10 @@ const applyHero = (settings) => {
   if (title && settings.hero_title) title.textContent = settings.hero_title;
   if (description && typeof settings.hero_description === "string") description.textContent = settings.hero_description;
   if (button) {
-    button.firstChild.textContent = settings.hero_button_text || "Unduh aplikasi ";
-    button.href = "https://pasien.laladentist.id/patient-install.html";
+    button.firstChild.textContent = "Booking online ";
+    button.href = "https://pasien.laladentist.id/patient/login?booking=1";
   }
+  applyReferralAttribution();
   const imageUrl = websiteMediaUrl(settings.hero_image_url);
   if (imageUrl) {
     document.querySelector(".hero").style.backgroundImage =
@@ -177,4 +197,5 @@ const renderArticlePage = (article) => {
   main.replaceChildren(page);
 };
 
+applyReferralAttribution();
 void loadWebsiteContent();

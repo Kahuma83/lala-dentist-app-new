@@ -12,6 +12,8 @@ import {
   QueueItem,
   LiveQueueSnapshot,
   TreatmentJob,
+  LabOrder,
+  LabOrderPayment,
   TreatmentActivity,
   TreatmentActivityType,
   TreatmentIncentive,
@@ -54,6 +56,7 @@ import {
   ChartOfAccount,
   JournalLine,
   JournalEntry,
+  BranchFinanceReviewRequest,
   Attendance,
   AttendanceStatus,
   AttendanceMethod,
@@ -3651,6 +3654,8 @@ export class MockDatabase {
   visits: PatientVisit[] = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_VISITS)) : [];
   queueItems: QueueItem[] = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_QUEUE_ITEMS)) : [];
   treatmentJobs: TreatmentJob[] = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_TREATMENT_JOBS)) : [];
+  labOrders: LabOrder[] = [];
+  labOrderPayments: LabOrderPayment[] = [];
   visitAssistantAssignments: { visitId: string; assistantStaffId: string | null; confirmedBy: string | null; confirmedAt: string }[] = [];
   treatmentActivities: TreatmentActivity[] = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_TREATMENT_ACTIVITIES)) : [];
   invoices: Invoice[] = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_INVOICES)) : [];
@@ -3667,6 +3672,7 @@ export class MockDatabase {
   payrollItems = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_PAYROLL_ITEMS)) : [];
   accounts = JSON.parse(JSON.stringify(MOCK_CHART_OF_ACCOUNTS));
   journals = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_JOURNAL_ENTRIES)) : [];
+  branchFinanceReviewRequests: BranchFinanceReviewRequest[] = [];
   staff = JSON.parse(JSON.stringify(MOCK_STAFF));
   staffInternshipAssignments: StaffInternshipAssignment[] = [];
   doctorBranchAssignments = JSON.parse(JSON.stringify(MOCK_DOCTOR_BRANCH_ASSIGNMENTS));
@@ -3809,6 +3815,9 @@ export class MockDatabase {
         if (Array.isArray(stored.payrollItems)) this.payrollItems = stored.payrollItems;
         if (Array.isArray(stored.accounts)) this.accounts = stored.accounts;
         if (Array.isArray(stored.journals)) this.journals = stored.journals;
+        if (Array.isArray(stored.branchFinanceReviewRequests)) {
+          this.branchFinanceReviewRequests = stored.branchFinanceReviewRequests;
+        }
         if (Array.isArray(stored.doctorBranchAssignments) && stored.doctorBranchAssignments.length > 0) {
           this.doctorBranchAssignments = stored.doctorBranchAssignments;
         } else {
@@ -3880,6 +3889,7 @@ export class MockDatabase {
         payrollItems: this.payrollItems,
         accounts: this.accounts,
         journals: this.journals,
+        branchFinanceReviewRequests: this.branchFinanceReviewRequests,
         doctorBranchAssignments: this.doctorBranchAssignments,
         doctorSchedules: this.doctorSchedules,
         doctorScheduleSeedVersion: currentWeekDoctorScheduleSeedVersion,
@@ -3941,6 +3951,7 @@ export class MockDatabase {
     this.instance.payrollItems = JSON.parse(JSON.stringify(MOCK_PAYROLL_ITEMS));
     this.instance.accounts = JSON.parse(JSON.stringify(MOCK_CHART_OF_ACCOUNTS));
     this.instance.journals = JSON.parse(JSON.stringify(MOCK_JOURNAL_ENTRIES));
+    this.instance.branchFinanceReviewRequests = [];
     this.instance.staff = JSON.parse(JSON.stringify(MOCK_STAFF));
     this.instance.doctorBranchAssignments = JSON.parse(JSON.stringify(MOCK_DOCTOR_BRANCH_ASSIGNMENTS));
     this.instance.doctorSchedules = JSON.parse(JSON.stringify(MOCK_DOCTOR_SCHEDULES));

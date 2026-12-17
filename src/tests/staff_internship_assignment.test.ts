@@ -14,7 +14,7 @@ import { isStaffOnInternshipAssignment } from "../utils/staffInternshipEligibili
 const migrationPath = path.join(
   process.cwd(),
   "supabase",
-  "migrations",
+  "manual-migrations",
   "20270320000000_staff_internship_assignment_eligibility.sql"
 );
 

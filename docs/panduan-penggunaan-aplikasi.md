@@ -36,7 +36,7 @@ Menu di bawah adalah panduan untuk mengenali kegunaannya. Tidak semua menu tampi
 
 ### Admin Cabang — Web Admin
 
-Semua data dan transaksi Admin Cabang terbatas pada cabang yang menjadi tanggung jawabnya.
+Semua data dan transaksi Admin Cabang terbatas pada cabang yang menjadi tanggung jawabnya. Laporan Keuangan dan Riwayat Keuangan hanya tersedia untuk Super Admin; gunakan **Ajukan Cek Selisih** bila transaksi perlu diperiksa.
 
 | Kelompok/menu | Fungsinya |
 |---|---|
@@ -55,7 +55,7 @@ Semua data dan transaksi Admin Cabang terbatas pada cabang yang menjadi tanggung
 | **Inventori Stok → Stok Menipis** | Menemukan barang yang jumlahnya sudah mencapai atau berada di bawah batas minimum. |
 | **Konfirmasi Booking H-1** | Mencatat hasil menghubungi pasien sebelum jadwal, misalnya dikonfirmasi, perlu jadwal ulang, atau tidak merespons. |
 | **Kontrol & Perawatan Lanjutan** | Menindaklanjuti pasien yang perlu diingatkan untuk kontrol atau perawatan berikutnya. |
-| **Laporan Keuangan** | Meninjau ringkasan keuangan cabang sesuai periode dan pilihan laporan. |
+| **Ajukan Cek Selisih** | Mengirim jenis transaksi, tanggal atau nomor referensi, nominal perkiraan selisih, dan keterangan ke inbox Super Admin. Admin cabang dapat melihat status dan tanggapan atas permintaan cabangnya. |
 | **Profil Cabang** | Melihat atau mengubah informasi cabang sesuai hak yang diberikan. Periksa kembali sebelum menyimpan perubahan. |
 | **Data Pasien** | Mencari, mendaftarkan, dan memeriksa data pasien cabang. Pastikan pasien belum terdaftar sebelum membuat data baru. |
 
@@ -99,6 +99,7 @@ Super Admin memiliki menu operasional lintas cabang dan menu pengelolaan klinik.
 | **Payroll** | Menyiapkan dan memeriksa penggajian pegawai. Honor Dokter pengganti eksternal yang dibayar pada hari itu dicatat Admin Cabang melalui menu Pengeluaran. |
 | **Kompensasi Dokter** | Mengelola aturan dan perhitungan kompensasi Dokter sesuai kebijakan klinik. |
 | **Laporan Keuangan** | Meninjau pemasukan, pengeluaran, saldo, dan laporan sesuai cabang serta periode. |
+| **Inbox Cek Selisih** | Meninjau pengajuan admin cabang, memperbarui status pemeriksaan, dan mengirim tanggapan. |
 | **Analisa Kunjungan** | Meninjau ringkasan kunjungan pasien untuk membantu evaluasi operasional. |
 | **Identitas Dokumen** | Mengatur identitas klinik yang muncul pada dokumen seperti invoice atau kwitansi. |
 | **Data Pasien** | Mengelola dan mencari data pasien lintas cabang. Pastikan identitas sebelum membuat atau mengubah data. |
@@ -179,7 +180,7 @@ OB menggunakan **Portal Pegawai** untuk melihat ringkasan kerja, melakukan absen
 3. Jika admin atau asisten berhasil mengajak pasien untuk kunjungan ini, cari dan pilih namanya pada **Referral**. Daftar memuat admin dan asisten aktif dari semua cabang; kosongkan jika tidak ada referral.
 4. Insentif referral untuk staf yang dipilih dicatat satu kali per kunjungan setelah semua tindakan selesai dan seluruh invoice aktif lunas. Jika ada beberapa tindakan, yang dipakai adalah tarif insentif tindakan tertinggi yang diatur Super Admin, bukan jumlah tagihan pasien. Kunjungan berikutnya dapat memilih staf yang berbeda. Jadwal ulang membawa pilihan staf referral ke booking pengganti.
 5. Isi catatan yang membantu petugas, lalu simpan.
-6. Untuk pasien yang datang tanpa janji, pilih sumber **Walk-In** dan pilih slot yang kosong. Dokter eksternal hanya muncul untuk cabang dan tanggal hari ini bila ada penugasan pengganti yang sudah disetujui. Booking, check-in, tindakan, invoice, dan pembayaran tetap dicatat melalui alur pasien biasa; dokter eksternal tidak perlu memiliki akun aplikasi. Jumlah tindakan untuk honor eksternal tetap dikonfirmasi terpisah di menu SDM dan tidak dihitung otomatis dari booking.
+6. Untuk pasien yang datang tanpa janji, pilih sumber **Walk-In** dan pilih slot yang kosong. Dokter eksternal hanya muncul untuk cabang dan tanggal hari ini bila ada penugasan pengganti yang sudah disetujui. Booking, check-in, tindakan, invoice, dan pembayaran tetap dicatat melalui alur pasien biasa; dokter eksternal tidak perlu memiliki akun aplikasi. Jika PIC tindakan eksternal belum ada, Super Admin atau Asisten Cabang terkait dapat memilih Asisten/Admin Cabang aktif sebelum tindakan dimulai. Saat tindakan eksternal diselesaikan, Super Admin atau Asisten Cabang terkait dapat mencatat harga final sesuai nominal dokter eksternal setelah pasien menyetujuinya; harga awal hanya estimasi dan harga final menjadi nilai pada tagihan. Jumlah tindakan untuk honor eksternal tetap dikonfirmasi terpisah di menu SDM dan tidak dihitung otomatis dari booking.
 7. Sehari sebelum jadwal, buka **Konfirmasi Booking H-1** pada bagian **Follow Up & Tindak Lanjut**. Hubungi pasien dan catat hasilnya: dihubungi, dikonfirmasi, perlu jadwal ulang, tidak merespons, atau batal.
 8. Jika pasien meminta waktu lain, buka jadwal pasien dan gunakan **Jadwal Ulang**. Pilih slot kosong; jangan sekadar mengubah catatan konfirmasi.
 9. Jika pasien membatalkan, gunakan tindakan pembatalan yang tersedia dan isi alasan bila diminta.
@@ -262,7 +263,7 @@ Gunakan **Kontrol & Perawatan Lanjutan** untuk menghubungi pasien yang perlu dii
 2. Susun rencana dengan memilih satu atau beberapa tindakan. Tarif cabang terisi sebagai harga awal; dokter penanggung jawab dapat menyesuaikan harga setiap item sesuai kondisi atau luas tindakan.
 3. Jelaskan rencana dan estimasi biaya terbaru kepada pasien sebelum menyimpan. Catat persetujuan lisan hanya setelah pasien menyetujuinya; tanda tangan atau persetujuan tertulis tidak diwajibkan oleh alur aplikasi. Persetujuan dan waktu pencatatannya tersimpan pada rencana.
 4. Rencana belum berarti tindakan sudah dilakukan. Mulai tindakan hanya setelah pasien menyetujui rencana dan biaya. Tindakan dalam satu kunjungan tampil sebagai satu rencana; mulai dan selesaikan item yang memenuhi syarat bersama-sama. Status, durasi, dan pemakaian bahan tetap tercatat per item.
-5. PIC Asisten terisi otomatis mengikuti shift pada waktu booking. Saat Dokter memulai tindakan, pilihan default tersebut tersimpan otomatis tanpa konfirmasi tambahan. Jika perlu, Dokter dapat memilih **Ubah PIC** sebelum tindakan dimulai. Absensi membantu pemeriksaan, tetapi tidak menghalangi tindakan jika datanya belum tersedia. PIC berlaku untuk seluruh tindakan dalam kunjungan dan dikunci setelah tindakan dimulai.
+5. PIC Asisten terisi otomatis mengikuti shift pada waktu booking. Saat Dokter memulai tindakan, pilihan default tersebut tersimpan otomatis tanpa konfirmasi tambahan. Jika perlu, Dokter dapat memilih **Ubah PIC** sebelum tindakan dimulai. Absensi membantu pemeriksaan, tetapi tidak menghalangi tindakan jika datanya belum tersedia. PIC berlaku untuk seluruh tindakan dalam kunjungan dan dikunci setelah tindakan dimulai; koreksi setelah tindakan selesai hanya dapat dilakukan Super Admin sebelum insentif terkait masuk payroll atau memiliki jurnal.
 6. PIC hanya untuk atribusi insentif; tidak mengubah alur pasien, booking, pembayaran, atau kuitansi. Untuk tindakan biasa, Dokter memulai tindakan dan bertanggung jawab memeriksa hasilnya. Asisten dapat membantu pelaksanaan; untuk tindakan Dokter pengganti eksternal, ikuti penugasan dan arahan khusus yang tersedia.
 7. Sebelum menyelesaikan, periksa bahan resep dan pilihan bahan khusus yang tampil pada tindakan.
 8. Pilih **Selesaikan** setelah tindakan benar-benar selesai. Aplikasi mencatat pemakaian bahan yang tersedia dan memberi tahu bila masih ada kekurangan.
@@ -311,6 +312,7 @@ Super Admin memiliki menu lintas cabang. Sebelum menyimpan atau memproses transa
 - Dapat membantu **Data Pasien**, **Jadwal Pasien**, konfirmasi H-1, check-in, antrean, dan pemantauan tindakan.
 - Ikuti langkah yang sama dengan Admin Cabang. Jangan mengambil alih keputusan klinis atau menyelesaikan tindakan biasa sebagai pengganti Dokter.
 - Bila membantu pembayaran, terapkan pemeriksaan kasir: cocokkan invoice, jumlah uang diterima, metode, cabang, dan kwitansi.
+- Untuk memperbaiki PIC yang salah pada tindakan selesai, buka **Daftar Treatment → Detail → Ubah PIC**. Koreksi berlaku untuk semua tindakan aktif pada kunjungan, wajib disertai alasan, dan akan menghitung ulang insentif yang memenuhi syarat. Sistem menolak koreksi jika akrual sudah masuk rincian payroll (termasuk DRAFT/REVIEW) atau memiliki jurnal; selesaikan koreksi finansial lebih dahulu.
 
 ### Data utama, jadwal, dan pegawai
 
@@ -324,6 +326,7 @@ Super Admin memiliki menu lintas cabang. Sebelum menyimpan atau memproses transa
 - Saat mengubah jadwal atau shift, periksa tanggal, cabang, jam, serta pegawai yang ditugaskan.
 - Tinjau permohonan cuti/izin dan lembur yang memerlukan keputusan Super Admin sebelum disetujui atau ditolak.
 - Untuk penggantian Dokter di beberapa cabang, proses pengajuan tiap cabang secara terpisah. Pada pengajuan Dokter, Super Admin dapat memilih Dokter eksternal untuk cabang terkait, termasuk mengganti pilihan internal pemohon bila Dokter tersebut tidak dapat bertugas. Pilihan eksternal berlaku untuk semua tanggal dalam rentang pengajuan; ajukan rentang terpisah jika dokter pengganti berbeda per hari. Pilihan internal yang tetap digunakan harus disetujui Dokter tersebut.
+- Jika pengajuan cuti Dokter terlanjur disetujui tanpa pengganti, buka **Riwayat Pengajuan**, pilih **Koreksi penugasan dokter pengganti**, tinjau jadwal yang ditampilkan, pilih Dokter eksternal aktif, isi alasan, lalu simpan. Koreksi mempertahankan status cuti dan terbatas pada cabang di pengajuan; pengajuan lintas cabang harus dikoreksi per cabang.
 - Koreksi nama atau nomor telepon Dokter eksternal melalui tombol **Edit** di bagian **Dokter Eksternal** pada tab **Cuti, Izin & Sakit**.
 - Jangan membagikan kata sandi atau akun Super Admin. Buat akses pribadi sesuai tugas pengguna.
 
@@ -338,7 +341,8 @@ Super Admin memiliki menu lintas cabang. Sebelum menyimpan atau memproses transa
 
 ### Laporan dan pengawasan
 
-- Gunakan **Laporan Keuangan** untuk meninjau pemasukan, pengeluaran, dan saldo sesuai cabang serta periode yang dipilih.
+- **Laporan Keuangan** hanya tersedia untuk Super Admin. Admin Cabang dapat mengirim permintaan pemeriksaan melalui **Ajukan Cek Selisih** dan memantau status serta tanggapan untuk cabangnya.
+- Super Admin meninjau permintaan melalui **Inbox Cek Selisih**, lalu memperbarui status dan memberi tanggapan.
 - Gunakan **Analisa Kunjungan** untuk meninjau aktivitas kunjungan pasien.
 - Untuk salah catat atau transaksi yang perlu dibatalkan, ikuti proses koreksi resmi yang tersedia. Jangan menghapus jejak transaksi atau mencoba memperbaiki dengan transaksi tambahan tanpa pemeriksaan.
 

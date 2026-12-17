@@ -16,8 +16,11 @@ import { Compensation } from "./pages/Compensation";
 import { StaffIncome } from "./pages/StaffIncome";
 import { Payroll } from "./pages/Payroll";
 import { Expenses } from "./pages/Expenses";
+import { LabManagement } from "./pages/LabManagement";
 import { Configuration } from "./pages/Configuration";
 import { Accounting } from "./pages/Accounting";
+import { FinanceReviewRequests } from "./pages/FinanceReviewRequests";
+import { SuperAdminRecaps } from "./pages/SuperAdminRecaps";
 import { PatientAnalytics } from "./pages/PatientAnalytics";
 import { PatientPortalHome } from "./pages/PatientPortalHome";
 import { PatientAuthPage } from "./pages/PatientAuthPage";
@@ -196,14 +199,20 @@ const AppContent: React.FC = () => {
       view = <Payments />;
     } else if (path === "/super-admin/expenses") {
       view = <Expenses />;
+    } else if (path === "/super-admin/lab") {
+      view = <LabManagement />;
     } else if (path === "/super-admin/compensation") {
       view = <Compensation />;
     } else if (path === "/super-admin/hr/income") {
       view = <StaffIncome />;
     } else if (path === "/super-admin/payroll") {
       view = <Payroll />;
+    } else if (path === "/super-admin/recaps") {
+      view = <SuperAdminRecaps />;
     } else if (path === "/super-admin/accounting") {
       view = <Accounting />;
+    } else if (path === "/super-admin/finance-review-requests") {
+      view = <FinanceReviewRequests />;
     } else if (path === "/super-admin/analytics") {
       view = <PatientAnalytics />;
     } else if (path.startsWith("/super-admin/schedules")) {
@@ -227,6 +236,9 @@ const AppContent: React.FC = () => {
       return <UnauthorizedPage />;
     }
     if (path.startsWith("/branch-admin/schedules")) {
+      return <UnauthorizedPage />;
+    }
+    if (path === "/branch-admin/accounting") {
       return <UnauthorizedPage />;
     }
 
@@ -256,8 +268,10 @@ const AppContent: React.FC = () => {
       view = <Payments />;
     } else if (path === "/branch-admin/expenses") {
       view = <Expenses />;
-    } else if (path === "/branch-admin/accounting") {
-      view = <Accounting />;
+    } else if (path === "/branch-admin/lab") {
+      view = <LabManagement />;
+    } else if (path === "/branch-admin/finance-review-requests") {
+      view = <FinanceReviewRequests />;
     } else if (path.startsWith("/branch-admin/hr")) {
       view = <HRManagement />;
     } else if (path.startsWith("/branch-admin/configuration")) {

@@ -6,6 +6,11 @@ import { useRouter } from "../components/Router";
 import { isSupabaseConfigured } from "../lib/supabase";
 import { AuthService } from "../services/authService";
 import { CurrentUser, UserRole } from "../types/domain";
+import {
+  getPatientAfterLoginPath,
+  getPatientConfirmationUrl,
+  storeReferralStaffId
+} from "../utils/patientReferral";
 
 type PatientAuthMode = "login" | "register" | "forgot" | "recovery";
 
@@ -61,6 +66,7 @@ export const PatientAuthPage: React.FC<{ installOnly?: boolean }> = ({ installOn
     window.addEventListener("appinstalled", handleAppInstalled);
 
     const queryParams = new URLSearchParams(window.location.search);
+    storeReferralStaffId(window.location.search);
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const getCallbackParam = (key: string) => queryParams.get(key) || hashParams.get(key);
 
@@ -145,7 +151,7 @@ export const PatientAuthPage: React.FC<{ installOnly?: boolean }> = ({ installOn
         email: user.email || null
       };
       setCurrentUser(currentUser);
-      navigate("/patient/home");
+      navigate(getPatientAfterLoginPath(window.location.search));
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Gagal masuk. Periksa email dan kata sandi Anda.");
     } finally {
@@ -174,7 +180,7 @@ export const PatientAuthPage: React.FC<{ installOnly?: boolean }> = ({ installOn
         dateOfBirth,
         gender,
         address
-      });
+      }, getPatientConfirmationUrl(window.location.search, window.location.origin));
       setMessage("Permintaan pendaftaran diproses. Jika akun baru berhasil dibuat, tautan verifikasi akan dikirim. Periksa kotak masuk dan folder spam; jika sudah pernah mendaftar, coba masuk atau kirim ulang tautan verifikasi.");
       setCanResendConfirmation(true);
       setMode("login");
@@ -192,7 +198,10 @@ export const PatientAuthPage: React.FC<{ installOnly?: boolean }> = ({ installOn
     setMessage(null);
     setIsSubmitting(true);
     try {
-      await AuthService.resendPatientConfirmation(email);
+      await AuthService.resendPatientConfirmation(
+        email,
+        getPatientConfirmationUrl(window.location.search, window.location.origin)
+      );
       setMessage("Permintaan kirim ulang diproses. Jika akun masih menunggu verifikasi, periksa kotak masuk dan folder spam.");
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Gagal mengirim ulang tautan verifikasi.");

@@ -69,6 +69,7 @@ export enum QueueStatus {
 export enum TreatmentJobStatus {
   BELUM_DIMULAI = "BELUM_DIMULAI",
   DALAM_PROSES = "DALAM_PROSES",
+  MENUNGGU_LAB = "MENUNGGU_LAB",
   SELESAI = "SELESAI",
   DISERAHKAN = "DISERAHKAN",
   PERLU_REVISI = "PERLU_REVISI",
@@ -78,6 +79,7 @@ export enum TreatmentJobStatus {
 export enum TreatmentActivityType {
   STARTED = "STARTED",
   CONTINUED = "CONTINUED",
+  WAITING_FOR_LAB = "WAITING_FOR_LAB",
   PROGRESS = "PROGRESS",
   COMPLETED = "COMPLETED",
   HANDED_OVER = "HANDED_OVER",
@@ -476,9 +478,11 @@ export interface Attendance {
   checkOutCorrectionStatus?: "PENDING" | "APPROVED" | "RESOLVED" | null;
   checkOutCorrectionRequestedBy?: string | null;
   checkOutCorrectionRequestedAt?: string | null;
+  checkOutCorrectionRequestedCheckOutAt?: string | null;
   checkOutCorrectionApprovedAt?: string | null;
   checkOutCorrectionApprovedBy?: string | null;
   checkOutCorrectionReason?: string | null;
+  checkOutCorrectionPreviousAt?: string | null;
   notes?: string;
   createdAt: string;
   updatedAt: string;
@@ -539,6 +543,7 @@ export interface MasterService {
   requiresConsent?: boolean;
   isMultiStage?: boolean;
   tracksMaterialLots?: boolean;
+  requiresLab?: boolean;
   icd9cmCode?: string;
   displayOrder?: number;
   isActive: boolean;
@@ -647,6 +652,14 @@ export interface VisitAssistantAssignment {
   confirmedBy: string | null;
 }
 
+export interface TreatmentPicCorrectionResult {
+  visitId: string;
+  previousAssistantStaffId: string | null;
+  assistantStaffId: string;
+  updatedTreatmentCount: number;
+  removedAccrualCount: number;
+}
+
 export type PatientVisitAnalyticsRecord = Pick<
   PatientVisit,
   "patientId" | "branchId" | "visitDateTime" | "visitStatus"
@@ -733,11 +746,51 @@ export interface TreatmentJob {
   cancelledAt?: string;
   cancelledBy?: string;
   cancellationReason?: string;
+  labRequestedAt?: string | null;
+  labRequestedBy?: string | null;
   updatedAt: string;
 
   // Backward compatibility & future phase fields
   assignedDoctorId?: string;
   picAssistantId?: string;
+}
+
+export type LabOrderStatus = "ORDERED" | "SENT" | "IN_PROGRESS" | "RECEIVED" | "CANCELLED";
+
+export interface LabOrder {
+  id: string;
+  treatmentJobId: string;
+  branchId: string;
+  labName: string;
+  status: LabOrderStatus;
+  expectedAt?: string | null;
+  sentAt?: string | null;
+  receivedAt?: string | null;
+  invoiceReceivedAt?: string | null;
+  invoiceNumber?: string | null;
+  invoiceDate?: string | null;
+  invoiceAmount?: number | null;
+  lateCorrectionReason?: string | null;
+  lateCorrectionBy?: string | null;
+  lateCorrectionType?: "PENDING_ORDER" | "RESULT_RECEIVED" | null;
+  patientInvoicePriceAdjustedAt?: string | null;
+  patientInvoiceNewTreatmentPrice?: number | null;
+  patientInvoicePriceAdjustedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LabOrderPayment {
+  id: string;
+  labOrderId: string;
+  branchId: string;
+  amount: number;
+  paidAt: string;
+  expenseAccountId: string;
+  paymentAccountId: string;
+  status: "PENDING" | "POSTED";
+  journalId?: string | null;
+  createdAt: string;
 }
 
 export interface TreatmentJobClinicalDetails {
@@ -989,6 +1042,11 @@ export interface PaymentTransaction {
   reversalReason?: string;
   reversedAt?: string;
   reversedBy?: string;
+  previousPaymentMethod?: PaymentMethod;
+  previousReferenceNumber?: string;
+  methodCorrectionReason?: string;
+  methodCorrectedAt?: string;
+  methodCorrectedBy?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1175,6 +1233,34 @@ export interface GeneralLedgerEntry {
   runningBalance?: number;
 }
 
+export type BranchFinanceReviewRequestCategory = "INVOICE" | "PAYMENT" | "EXPENSE" | "OTHER";
+export type BranchFinanceReviewRequestStatus = "PENDING" | "IN_REVIEW" | "RESOLVED";
+
+export interface BranchFinanceReviewRequest {
+  id: string;
+  branchId: string;
+  submittedByName: string;
+  category: BranchFinanceReviewRequestCategory;
+  transactionDate: string | null;
+  reference: string | null;
+  differenceAmount: number | null;
+  description: string;
+  status: BranchFinanceReviewRequestStatus;
+  ownerResponse: string | null;
+  reviewedByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+  reviewedAt: string | null;
+}
+
+export interface CreateBranchFinanceReviewRequestInput {
+  category: BranchFinanceReviewRequestCategory;
+  transactionDate?: string;
+  reference?: string;
+  differenceAmount?: number;
+  description: string;
+}
+
 // ==========================================
 // OVERTIME CORE (Phase HR-3)
 // ==========================================
@@ -1272,6 +1358,7 @@ export interface IncomeStatementReport {
   dateFrom?: string;
   dateTo?: string;
   revenues: IncomeStatementReportItem[];
+  dailyRevenues: Array<{ date: string; amount: number }>;
   totalRevenue: number;
   expenses: IncomeStatementReportItem[];
   totalExpense: number;

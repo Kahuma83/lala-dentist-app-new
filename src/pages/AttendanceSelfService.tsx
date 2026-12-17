@@ -1,5 +1,5 @@
 import React, { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Camera, CheckCircle2, Clock3, MapPin, RefreshCw, UserCheck } from "lucide-react";
+import { AlertCircle, Camera, CheckCircle2, Clock3, MapPin, Pencil, RefreshCw, Send, UserCheck, X } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { Attendance, AttendanceMethod, AttendanceStatus, ScheduleStatus, UserRole } from "../types/domain";
 import { AppClock } from "../utils/clock";
@@ -50,6 +50,20 @@ function formatTime(value?: string | null): string {
     : new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
+function getInputTime(value?: string | null): string {
+  if (!value) return "";
+  if (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return value;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Jakarta",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    }).format(date);
+}
+
 export const AttendanceSelfService: React.FC = () => {
   const {
     currentUser,
@@ -91,6 +105,10 @@ export const AttendanceSelfService: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [correctionAttendance, setCorrectionAttendance] = useState<Attendance | null>(null);
+  const [correctionTime, setCorrectionTime] = useState("");
+  const [correctionReason, setCorrectionReason] = useState("");
+  const [correctionError, setCorrectionError] = useState<string | null>(null);
 
   const staffAttendances = useMemo(
     () => attendances
@@ -226,6 +244,47 @@ export const AttendanceSelfService: React.FC = () => {
         : `Check-out tersimpan pada ${formatTime(savedAttendance.actualCheckOutAt)}.`);
     } catch (submitError: unknown) {
       setErrorMessage(submitError instanceof Error ? submitError.message : "Gagal menyimpan absensi.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRequestCheckOutCorrection = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!correctionAttendance || !currentUser || !staffId) return;
+    const reason = correctionReason.trim();
+    if (reason.length < 5 || reason.length > 500) {
+      setCorrectionError("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    setCorrectionError(null);
+    setSuccessMessage(null);
+    try {
+      const requestedCheckOutAt = new Date(
+        `${correctionAttendance.date}T${correctionTime}:00+07:00`
+      );
+      if (!correctionTime || Number.isNaN(requestedCheckOutAt.getTime())) {
+        throw new Error("Masukkan waktu pulang yang valid.");
+      }
+      await attendanceRepo.requestCheckOutCorrection(
+        {
+          attendanceId: correctionAttendance.id,
+          checkOutAt: requestedCheckOutAt.toISOString(),
+          reason
+        },
+        currentUser.role,
+        staffId
+      );
+      await refreshData("attendances");
+      setCorrectionAttendance(null);
+      setCorrectionReason("");
+      setSuccessMessage("Permintaan koreksi jam pulang telah dikirim dan menunggu persetujuan Super Admin.");
+    } catch (requestError: unknown) {
+      setCorrectionError(requestError instanceof Error
+        ? requestError.message
+        : "Gagal mengajukan koreksi jam pulang.");
     } finally {
       setIsSubmitting(false);
     }
@@ -393,15 +452,118 @@ export const AttendanceSelfService: React.FC = () => {
           {staffAttendances.length === 0 ? (
             <p className="px-5 py-8 text-center text-sm text-slate-400">Belum ada catatan absensi bulan ini.</p>
           ) : staffAttendances.map((attendance) => (
-            <AttendanceHistoryRow key={attendance.id} attendance={attendance} />
+            <AttendanceHistoryRow
+              key={attendance.id}
+              attendance={attendance}
+              onRequestCorrection={() => {
+                setCorrectionError(null);
+                setCorrectionAttendance(attendance);
+                setCorrectionTime(getInputTime(attendance.actualCheckOutAt));
+                setCorrectionReason("");
+              }}
+            />
           ))}
         </div>
       </section>
+
+      {correctionAttendance && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4">
+          <section className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-2xl">
+            <header className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 font-bold text-slate-900">
+                  <Pencil className="h-4 w-4 text-amber-600" />
+                  Ajukan Koreksi Jam Pulang
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  Perubahan hanya berlaku setelah disetujui Super Admin.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCorrectionAttendance(null)}
+                disabled={isSubmitting}
+                aria-label="Tutup form koreksi"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </header>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+              <div><span className="font-semibold">Tanggal:</span> {correctionAttendance.date}</div>
+              <div className="mt-1">
+                <span className="font-semibold">Jam pulang tercatat:</span>{" "}
+                {formatTime(correctionAttendance.actualCheckOutAt)} WIB
+              </div>
+            </div>
+
+            <form onSubmit={handleRequestCheckOutCorrection} className="space-y-3">
+              <label className="block text-xs font-semibold text-slate-700">
+                Jam pulang sebenarnya (WIB)
+                <input
+                  type="time"
+                  required
+                  value={correctionTime}
+                  onChange={(event) => setCorrectionTime(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm"
+                />
+              </label>
+
+              <label className="block text-xs font-semibold text-slate-700">
+                Alasan koreksi (5–500 karakter)
+                <textarea
+                  required
+                  minLength={5}
+                  maxLength={500}
+                  rows={3}
+                  value={correctionReason}
+                  onChange={(event) => setCorrectionReason(event.target.value)}
+                  placeholder="Jelaskan mengapa jam pulang perlu dikoreksi"
+                  className="mt-1 w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal"
+                />
+              </label>
+
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+                Permintaan akan menyimpan waktu lama, waktu yang diajukan, alasan, dan persetujuan sebagai riwayat audit. Lembur berstatus DETECTED akan diperbarui setelah persetujuan.
+              </div>
+
+              {correctionError && (
+                <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                  {correctionError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCorrectionAttendance(null)}
+                  disabled={isSubmitting}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting || correctionReason.trim().length < 5}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {isSubmitting ? "Mengirim..." : "Kirim Permintaan"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
     </main>
   );
 };
 
-const AttendanceHistoryRow: React.FC<{ attendance: Attendance }> = ({ attendance }) => {
+const AttendanceHistoryRow: React.FC<{
+  attendance: Attendance;
+  onRequestCorrection: () => void;
+}> = ({ attendance, onRequestCorrection }) => {
   const statusLabels: Record<AttendanceStatus, string> = {
     [AttendanceStatus.PRESENT]: "Hadir",
     [AttendanceStatus.LATE]: `Terlambat ${attendance.lateMinutes} menit`,
@@ -422,6 +584,29 @@ const AttendanceHistoryRow: React.FC<{ attendance: Attendance }> = ({ attendance
       <div className="text-right text-xs text-slate-600">
         <div>Masuk {formatTime(attendance.actualCheckInAt)}</div>
         <div className="mt-1">Pulang {formatTime(attendance.actualCheckOutAt)}</div>
+        {attendance.checkOutCorrectionStatus === "PENDING" && (
+          <div className="mt-1 text-amber-700">
+            Menunggu persetujuan
+            {attendance.checkOutCorrectionRequestedCheckOutAt
+              ? ` · diajukan ${formatTime(attendance.checkOutCorrectionRequestedCheckOutAt)}`
+              : ""}
+          </div>
+        )}
+        {attendance.checkOutCorrectionPreviousAt && attendance.checkOutCorrectionStatus === "APPROVED" && (
+          <div className="mt-1 text-emerald-700">
+            Dikoreksi dari {formatTime(attendance.checkOutCorrectionPreviousAt)}
+          </div>
+        )}
+        {attendance.actualCheckOutAt && attendance.checkOutCorrectionStatus !== "PENDING" && (
+          <button
+            type="button"
+            onClick={onRequestCorrection}
+            className="mt-2 inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+          >
+            <Pencil className="h-3 w-3" />
+            Koreksi jam pulang
+          </button>
+        )}
       </div>
     </div>
   );

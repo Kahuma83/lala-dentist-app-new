@@ -9,6 +9,53 @@ describe("Supabase patient repository", () => {
     vi.spyOn(supabaseLib, "isSupabaseConfigured", "get").mockReturnValue(true);
   });
 
+  it("does not fail patient creation when optional branch RM enrichment is unavailable", async () => {
+    type MockResponse = { data: unknown; error: { message: string } | null };
+    const patientRow = {
+      id: "patient-created",
+      name: "New Patient",
+      full_name: "New Patient",
+      registered_branch_id: "branch-gebang"
+    };
+    const from = vi.spyOn(supabaseLib.supabase, "from").mockImplementation(((table: string) => {
+      let isInsert = false;
+      const readResult: MockResponse = table === "patient_branch_medical_records"
+        ? { data: null, error: { message: "relation does not exist" } }
+        : { data: [], error: null };
+      const query = {
+        select: vi.fn().mockReturnThis(),
+        insert: vi.fn(() => {
+          isInsert = true;
+          return query;
+        }),
+        in: vi.fn().mockReturnThis(),
+        single: vi.fn(() => Promise.resolve({ data: patientRow, error: null })),
+        then: (
+          resolve: (value: MockResponse) => unknown,
+          reject?: (reason: unknown) => unknown
+        ) => Promise.resolve<MockResponse>(
+          isInsert ? { data: patientRow, error: null } : readResult
+        ).then(resolve, reject)
+      };
+      return query as unknown as ReturnType<typeof supabaseLib.supabase.from>;
+    }) as unknown as typeof supabaseLib.supabase.from);
+
+    const created = await new SupabasePatientRepository().createPatient({
+      name: "New Patient",
+      fullName: "New Patient",
+      phone: "",
+      placeOfBirth: "Jember",
+      dateOfBirth: "1990-01-01",
+      gender: "L",
+      address: "",
+      acquisitionSource: "UNKNOWN",
+      registeredBranchId: "branch-gebang"
+    }, UserRole.SUPER_ADMIN);
+
+    expect(created.id).toBe("patient-created");
+    expect(from).not.toHaveBeenCalledWith("patient_branch_medical_records");
+  });
+
   it("loads patient enrichment data in bounded batches when explicitly requested", async () => {
     const patientRows = Array.from({ length: 250 }, (_, index) => ({
       id: `patient-${index + 1}`,
