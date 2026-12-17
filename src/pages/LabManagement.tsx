@@ -222,6 +222,7 @@ export const LabManagement: React.FC = () => {
       return [
         getTreatmentPatientName(treatment),
         treatment?.serviceNameSnapshot,
+        treatment?.doctorNameSnapshot,
         order.labName,
         order.invoiceNumber
       ].some((value) => value?.toLocaleLowerCase("id-ID").includes(query));
@@ -763,10 +764,11 @@ export const LabManagement: React.FC = () => {
       </div>
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-        <table className="min-w-[1050px] w-full text-left text-xs">
+        <table className="min-w-[1150px] w-full text-left text-xs">
           <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
             <tr>
               <th className="px-4 py-3">Pasien / Tindakan</th>
+              <th className="px-4 py-3">Dokter</th>
               <th className="px-4 py-3">Laboratorium</th>
               <th className="px-4 py-3">Proses</th>
               <th className="px-4 py-3">Nota / Biaya</th>
@@ -777,10 +779,10 @@ export const LabManagement: React.FC = () => {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {isLoading ? (
-              <tr><td colSpan={7} className="px-4 py-10 text-center text-slate-500">Memuat order laboratorium...</td></tr>
+              <tr><td colSpan={8} className="px-4 py-10 text-center text-slate-500">Memuat order laboratorium...</td></tr>
             ) : filteredOrders.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
+                <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
                   Belum ada tindakan gigi palsu/prostodonti yang bisa dipilih. Pastikan ada tindakan di cabang ini dan kategorinya sesuai; Admin Cabang memilih per tindakan mana yang benar-benar dikirim ke lab.
                 </td>
               </tr>
@@ -806,6 +808,11 @@ export const LabManagement: React.FC = () => {
                     <p className="font-semibold text-slate-900">{getTreatmentPatientName(treatment)}</p>
                     <p className="mt-1 text-[11px] text-slate-600">{treatment?.serviceNameSnapshot || "Tindakan tidak ditemukan"}</p>
                     <p className="mt-1 text-[10px] text-slate-400">{branchName}</p>
+                  </td>
+                  <td className="px-4 py-3">
+                    <p className="font-medium text-slate-800">
+                      {treatment?.doctorNameSnapshot || "Dokter tidak ditemukan"}
+                    </p>
                   </td>
                   <td className="px-4 py-3">
                     <p className="font-medium text-slate-800">{order.labName}</p>
@@ -971,7 +978,7 @@ export const LabManagement: React.FC = () => {
               Permintaan Dokter yang akan dibuatkan order lab
               <select value={selectedTreatmentId} onChange={(event) => setSelectedTreatmentId(event.target.value)} required className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal">
                 {eligibleTreatments.map((treatment) => {
-                  return <option key={treatment.id} value={treatment.id}>{getTreatmentPatientName(treatment)} — {treatment.serviceNameSnapshot}</option>;
+                  return <option key={treatment.id} value={treatment.id}>{getTreatmentPatientName(treatment)} — {treatment.serviceNameSnapshot} — {treatment.doctorNameSnapshot || "Dokter"}</option>;
                 })}
               </select>
             </label>
@@ -1011,7 +1018,7 @@ export const LabManagement: React.FC = () => {
               >
                 {lateCorrectionTreatments.map((treatment) => (
                   <option key={treatment.id} value={treatment.id}>
-                    {getTreatmentPatientName(treatment)} — {treatment.serviceNameSnapshot}
+                    {getTreatmentPatientName(treatment)} — {treatment.serviceNameSnapshot} — {treatment.doctorNameSnapshot || "Dokter"}
                   </option>
                 ))}
               </select>
@@ -1144,7 +1151,7 @@ export const LabManagement: React.FC = () => {
               >
                 {lateCorrectionTreatments.map((treatment) => (
                   <option key={treatment.id} value={treatment.id}>
-                    {getTreatmentPatientName(treatment)} — {treatment.serviceNameSnapshot}
+                    {getTreatmentPatientName(treatment)} — {treatment.serviceNameSnapshot} — {treatment.doctorNameSnapshot || "Dokter"}
                   </option>
                 ))}
               </select>
