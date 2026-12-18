@@ -2,11 +2,17 @@ import {
   DentalBranch,
   DentalDoctor,
   DoctorBranchAssignment,
+  DoctorSchedule,
   MonthlyPayroll,
-  PayrollStatus
+  PayrollStatus,
+  ScheduleStatus
 } from "../types/domain";
 
 type PayrollBranchStatus = Pick<DentalBranch, "id" | "isActive" | "active">;
+type PayrollDoctorSchedule = Pick<DoctorSchedule, "doctorId" | "branchId" | "date" | "status">;
+
+export const ALL_PAYROLL_BRANCHES = "all";
+export const PAYROLL_WITHOUT_BRANCH = "no-branch";
 
 export function isPayrollBranchActive(
   branchId: string | null | undefined,
@@ -18,8 +24,9 @@ export function isPayrollBranchActive(
 }
 
 export function getDoctorPayrollBranchIds(
-  doctor: Pick<DentalDoctor, "id" | "assignedBranchId">,
+  doctor: Pick<DentalDoctor, "id" | "staffId" | "assignedBranchId">,
   assignments: DoctorBranchAssignment[],
+  schedules: PayrollDoctorSchedule[],
   month: number,
   year: number,
   branches: PayrollBranchStatus[],
@@ -29,6 +36,16 @@ export function getDoctorPayrollBranchIds(
   const periodStart = `${year}-${String(month).padStart(2, "0")}-01`;
   const periodEnd = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
   const fallbackBranchId = doctor.assignedBranchId || linkedStaffBranchId;
+  const scheduledBranchIds = new Set(
+    schedules
+      .filter((schedule) =>
+        (schedule.doctorId === doctor.id || schedule.doctorId === doctor.staffId) &&
+        schedule.status === ScheduleStatus.ACTIVE &&
+        schedule.date >= periodStart &&
+        schedule.date <= periodEnd
+      )
+      .map((schedule) => schedule.branchId)
+  );
   const branchIds = doctorAssignments.length > 0
     ? doctorAssignments
       .filter((assignment) => {
@@ -41,7 +58,20 @@ export function getDoctorPayrollBranchIds(
       ? [fallbackBranchId]
       : [];
 
-  return [...new Set(branchIds)].filter((branchId) => isPayrollBranchActive(branchId, branches));
+  return [...new Set(branchIds)].filter((branchId) =>
+    scheduledBranchIds.has(branchId) && isPayrollBranchActive(branchId, branches)
+  );
+}
+
+export function filterPayrollsByBranch<T extends Pick<MonthlyPayroll, "branchId">>(
+  payrolls: T[],
+  branchFilter: string
+): T[] {
+  if (branchFilter === ALL_PAYROLL_BRANCHES) return payrolls;
+  if (branchFilter === PAYROLL_WITHOUT_BRANCH) {
+    return payrolls.filter((payroll) => !payroll.branchId);
+  }
+  return payrolls.filter((payroll) => payroll.branchId === branchFilter);
 }
 
 export function getDraftPayrollsForInactiveBranches<T extends Pick<MonthlyPayroll, "branchId" | "status">>(
