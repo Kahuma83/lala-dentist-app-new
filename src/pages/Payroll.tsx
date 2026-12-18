@@ -13,6 +13,7 @@ import {
   DentalDoctor,
   DentalBranch,
   DoctorBranchAssignment,
+  DoctorSchedule,
   StaffInternshipAssignment,
   StaffCompensationRule,
   ClinicBranding
@@ -47,9 +48,12 @@ import {
   getPreviousPayrollPeriod
 } from "../utils/payrollPaymentCycle";
 import {
+  ALL_PAYROLL_BRANCHES,
+  filterPayrollsByBranch,
   getDoctorPayrollBranchIds,
   getDraftPayrollsForInactiveBranches,
-  isPayrollBranchActive
+  isPayrollBranchActive,
+  PAYROLL_WITHOUT_BRANCH
 } from "../utils/payrollBranchEligibility";
 
 function isInternshipAssignmentActiveForPeriod(
@@ -67,6 +71,7 @@ export const Payroll: React.FC = () => {
     currentUser,
     payrollRepo,
     doctorRepo,
+    doctorScheduleRepo,
     staffRepo,
     branchRepo,
     compRepo,
@@ -84,6 +89,7 @@ export const Payroll: React.FC = () => {
   const [staffList, setStaffList] = useState<Staff[]>([]);
   const [branches, setBranches] = useState<DentalBranch[]>([]);
   const [doctorAssignments, setDoctorAssignments] = useState<DoctorBranchAssignment[]>([]);
+  const [periodDoctorSchedules, setPeriodDoctorSchedules] = useState<DoctorSchedule[]>([]);
   const [internshipAssignments, setInternshipAssignments] = useState<StaffInternshipAssignment[]>([]);
   const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [branding, setBranding] = useState<ClinicBranding>(DEFAULT_CLINIC_BRANDING);
@@ -93,6 +99,7 @@ export const Payroll: React.FC = () => {
 
   const [selectedMonth, setSelectedMonth] = useState<number>(() => previousPayrollPeriod.month);
   const [selectedYear, setSelectedYear] = useState<number>(() => previousPayrollPeriod.year);
+  const [branchFilter, setBranchFilter] = useState(ALL_PAYROLL_BRANCHES);
   const [showGenerateModal, setShowGenerateModal] = useState(false);
   const [showSlipModal, setShowSlipModal] = useState(false);
   const [selectedPayroll, setSelectedPayroll] = useState<MonthlyPayroll | null>(null);
@@ -130,7 +137,9 @@ export const Payroll: React.FC = () => {
     setLoadError(null);
     setPayrollCleanupNotice(null);
     try {
-      const [periodPayrolls, allPayrolls, dList, sList, bList, jList, brand, assignments, internshipAssignmentList] = await Promise.all([
+      const periodStart = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-01`;
+      const periodEnd = new Date(Date.UTC(selectedYear, selectedMonth, 0)).toISOString().slice(0, 10);
+      const [periodPayrolls, allPayrolls, dList, sList, bList, jList, brand, assignments, internshipAssignmentList, scheduleList] = await Promise.all([
         payrollRepo.getPayrolls(selectedMonth, selectedYear),
         currentUser?.role === UserRole.SUPER_ADMIN ? payrollRepo.getPayrolls() : Promise.resolve([]),
         doctorRepo.getDoctors(),
@@ -143,7 +152,12 @@ export const Payroll: React.FC = () => {
         ),
         configRepo.getClinicBranding().catch(() => DEFAULT_CLINIC_BRANDING),
         doctorRepo.getDoctorBranchAssignments(),
-        staffRepo.getInternshipAssignments(undefined, currentUser?.role, currentUser?.branchId)
+        staffRepo.getInternshipAssignments(undefined, currentUser?.role, currentUser?.branchId),
+        doctorScheduleRepo.getSchedules(
+          { dateFrom: periodStart, dateTo: periodEnd },
+          currentUser?.role,
+          currentUser?.branchId
+        )
       ]);
       const deletedPayrollIds = new Set<string>();
       const cleanupFailures: string[] = [];
@@ -169,6 +183,7 @@ export const Payroll: React.FC = () => {
       setStaffList(sList);
       setBranches(bList);
       setDoctorAssignments(assignments);
+      setPeriodDoctorSchedules(scheduleList);
       setInternshipAssignments(internshipAssignmentList);
       setJournals(jList);
       if (brand) setBranding(brand);
@@ -192,7 +207,7 @@ export const Payroll: React.FC = () => {
 
   useEffect(() => {
     loadData();
-  }, [selectedMonth, selectedYear, currentUser?.role]);
+  }, [selectedMonth, selectedYear, currentUser?.role, currentUser?.branchId]);
 
   const getDoctorBranchIdsForPeriod = (doctor: DentalDoctor) => {
     const linkedStaffBranchId = staffList.find(
@@ -201,6 +216,7 @@ export const Payroll: React.FC = () => {
     return getDoctorPayrollBranchIds(
       doctor,
       doctorAssignments,
+      periodDoctorSchedules,
       selectedMonth,
       selectedYear,
       branches,
@@ -384,7 +400,7 @@ export const Payroll: React.FC = () => {
       otherStaff: filteredStaff.filter((s) => s.position === StaffPosition.OTHER),
       doctors: filteredDoctors
     };
-  }, [staffList, doctors, branches, currentUser, doctorAssignments, selectedMonth, selectedYear]);
+  }, [staffList, doctors, branches, currentUser, doctorAssignments, periodDoctorSchedules, selectedMonth, selectedYear]);
 
   const payrollBranchOptions = useMemo(() => {
     const doctor = doctors.find((item) => item.id === genStaffId || item.staffId === genStaffId);
@@ -418,7 +434,7 @@ export const Payroll: React.FC = () => {
     return branches.filter((branch) =>
       isPayrollBranchActive(branch.id, branches) && assignedIds.has(branch.id)
     );
-  }, [doctors, doctorAssignments, internshipAssignments, branches, genStaffId, staffList, currentUser, selectedMonth, selectedYear]);
+  }, [doctors, doctorAssignments, internshipAssignments, branches, genStaffId, staffList, currentUser, periodDoctorSchedules, selectedMonth, selectedYear]);
 
   const handleSelectStaffForPayroll = async (staffId: string) => {
     setGenStaffId(staffId);
@@ -865,9 +881,21 @@ export const Payroll: React.FC = () => {
     }
   };
 
+  const visiblePayrolls = useMemo(
+    () => filterPayrollsByBranch(payrolls, branchFilter),
+    [payrolls, branchFilter]
+  );
+  const visiblePayrollIds = useMemo(
+    () => new Set(visiblePayrolls.map((payroll) => payroll.id)),
+    [visiblePayrolls]
+  );
+  const visiblePayrollItems = useMemo(
+    () => periodPayrollItems.filter((item) => visiblePayrollIds.has(item.payrollId)),
+    [periodPayrollItems, visiblePayrollIds]
+  );
   const paymentSummary = useMemo(
-    () => createPayrollPaymentSummary(payrolls, periodPayrollItems, staffList, doctors, selectedMonth, selectedYear),
-    [payrolls, periodPayrollItems, staffList, doctors, selectedMonth, selectedYear]
+    () => createPayrollPaymentSummary(visiblePayrolls, visiblePayrollItems, staffList, doctors, selectedMonth, selectedYear),
+    [visiblePayrolls, visiblePayrollItems, staffList, doctors, selectedMonth, selectedYear]
   );
 
   const accountingPath = currentUser?.role === UserRole.BRANCH_ADMIN ? "/branch-admin/accounting" : "/super-admin/accounting";
@@ -966,6 +994,28 @@ export const Payroll: React.FC = () => {
             {availableYears.map((year) => <option key={year} value={year}>{year}</option>)}
           </select>
         </div>
+        {currentUser?.role === UserRole.SUPER_ADMIN && (
+          <div className="flex items-center gap-2">
+            <Filter className="w-4 h-4 text-emerald-600" />
+            <label htmlFor="payroll-branch-filter" className="text-xs font-bold text-slate-800">
+              Cabang:
+            </label>
+            <select
+              id="payroll-branch-filter"
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              className="text-xs border border-slate-200 rounded-lg px-3 py-1.5 bg-slate-50 font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              <option value={ALL_PAYROLL_BRANCHES}>Semua cabang</option>
+              {branches.map((branch) => (
+                <option key={branch.id} value={branch.id}>
+                  {branch.name}{isPayrollBranchActive(branch.id, branches) ? "" : " (nonaktif)"}
+                </option>
+              ))}
+              <option value={PAYROLL_WITHOUT_BRANCH}>Tanpa cabang</option>
+            </select>
+          </div>
+        )}
       </div>
 
       <section className="bg-white rounded-xl border border-slate-200/80 shadow-sm p-4">
@@ -1065,14 +1115,16 @@ export const Payroll: React.FC = () => {
                     Memuat data penggajian...
                   </td>
                 </tr>
-              ) : payrolls.length === 0 ? (
+              ) : visiblePayrolls.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-slate-400">
-                    Belum ada slip gaji yang digenerate untuk periode ini. Klik tombol di atas untuk generate payroll.
+                    {branchFilter === ALL_PAYROLL_BRANCHES
+                      ? "Belum ada slip gaji untuk periode ini."
+                      : "Tidak ada slip gaji untuk cabang yang dipilih pada periode ini."}
                   </td>
                 </tr>
               ) : (
-                payrolls.map((p) => {
+                visiblePayrolls.map((p) => {
                   const jrn = getPayrollJournal(p);
                   const info = getStaffInfo(p.staffId);
                   const hasPayrollItems = periodPayrollItems.some((item) => item.payrollId === p.id);

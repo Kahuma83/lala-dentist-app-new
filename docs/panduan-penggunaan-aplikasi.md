@@ -335,7 +335,7 @@ Super Admin memiliki menu lintas cabang. Sebelum menyimpan atau memproses transa
 **Menu:** **Payroll**.
 
 - Periksa periode, nama pegawai, cabang, komponen gaji, potongan, dan total sebelum menyetujui penggajian.
-- Draft tidak dibuat otomatis saat menu dibuka. Super Admin dapat menyiapkan draft periode sebelumnya dengan tombol **Siapkan draft periode sebelumnya**; payroll Dokter hanya tersedia bila ada penempatan cabang yang aktif pada periode tersebut.
+- Draft tidak dibuat otomatis saat menu dibuka. Super Admin dapat menyiapkan draft periode sebelumnya dengan tombol **Siapkan draft periode sebelumnya**; payroll Dokter hanya disiapkan untuk cabang dengan penempatan aktif dan jadwal praktik pada periode tersebut.
 - Penggajian bulanan perlu disetujui. Transfer atau pembayaran tetap dilakukan petugas secara nyata; menandai pembayaran di aplikasi bukan pengganti transfer.
 - Gunakan **Payroll** untuk penggajian pegawai yang diproses sesuai jadwal pembayaran klinik.
 - Honor Dokter pengganti eksternal yang dibayar pada hari praktik dicatat langsung oleh Admin Cabang di **Pengeluaran**, memakai kategori **Beban Dokter Pengganti**. Simpan bukti pembayaran dan jangan mencatatnya lagi di Payroll.
