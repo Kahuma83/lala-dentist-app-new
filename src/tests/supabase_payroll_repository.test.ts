@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SupabaseAccountingRepository,
+  SupabaseDoctorRepository,
   SupabaseOvertimeRepository,
   SupabasePayrollRepository
 } from "../repositories/supabaseRepositories";
@@ -101,6 +102,37 @@ describe("Supabase payroll repository", () => {
       .rejects.toThrow("Payroll tidak dapat dibuat karena cabang sudah nonaktif.");
 
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("preserves doctor branch assignment end dates from Supabase", async () => {
+    const doctorRepo = new SupabaseDoctorRepository();
+    vi.stubEnv("MODE", "production");
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VITEST", "");
+    vi.spyOn(supabaseLib.supabase, "from").mockImplementation(((table: string) =>
+      createQuery(table, calls, (call) => call.table === "doctor_branch_assignments"
+        ? {
+          data: [{
+            id: "assignment-1",
+            doctor_id: "doctor-1",
+            branch_id: "branch-1",
+            start_date: "2026-01-01",
+            end_date: "2026-08-31",
+            active: true,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z"
+          }],
+          error: null
+        }
+        : { data: [], error: null })) as any);
+
+    try {
+      const assignments = await doctorRepo.getDoctorBranchAssignments();
+
+      expect(assignments[0]?.endDate).toBe("2026-08-31");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("deletes payroll through the guarded atomic database function", async () => {
