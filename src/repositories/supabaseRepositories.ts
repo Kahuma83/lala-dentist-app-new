@@ -7058,6 +7058,7 @@ export class SupabaseDoctorRepository implements DoctorRepository {
             doctorId: r.doctor_id,
             branchId: r.branch_id,
             startDate: r.start_date || new Date().toISOString().split("T")[0],
+            endDate: r.end_date || null,
             active: r.active ?? true,
             notes: r.notes || undefined,
             createdAt: r.created_at,
@@ -7111,6 +7112,7 @@ export class SupabaseDoctorRepository implements DoctorRepository {
       notes: data.notes || null,
       updated_at: new Date().toISOString()
     };
+    if (data.endDate !== undefined) payload.end_date = data.endDate || null;
     if (data.id && isValidUUID(data.id)) payload.id = data.id;
 
     if (isValidUUID(data.doctorId) && isValidUUID(data.branchId)) {
@@ -7135,6 +7137,7 @@ export class SupabaseDoctorRepository implements DoctorRepository {
               doctorId: updated.doctor_id,
               branchId: updated.branch_id,
               startDate: updated.start_date || data.startDate || new Date().toISOString().split("T")[0],
+              endDate: updated.end_date || null,
               active: updated.active ?? true,
               notes: updated.notes || undefined,
               createdAt: updated.created_at,
@@ -7150,6 +7153,7 @@ export class SupabaseDoctorRepository implements DoctorRepository {
             doctorId: created.doctor_id,
             branchId: created.branch_id,
             startDate: created.start_date || data.startDate || new Date().toISOString().split("T")[0],
+            endDate: created.end_date || null,
             active: created.active ?? true,
             notes: created.notes || undefined,
             createdAt: created.created_at,

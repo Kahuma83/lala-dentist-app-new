@@ -23,15 +23,12 @@ import {
   Plus,
   Search,
   Filter,
-  CheckCircle2,
   Clock,
   Send,
   Eye,
-  DollarSign,
   User,
   Calendar,
   AlertCircle,
-  FileCheck,
   BookOpen,
   ArrowUpRight,
   RefreshCw,
@@ -49,19 +46,11 @@ import {
   createPayrollPaymentSummary,
   getPreviousPayrollPeriod
 } from "../utils/payrollPaymentCycle";
-import { getDraftPayrollsForInactiveBranches, isPayrollBranchActive } from "../utils/payrollBranchEligibility";
-
-function isDoctorAssignmentActiveForPeriod(
-  assignment: DoctorBranchAssignment,
-  month: number,
-  year: number
-): boolean {
-  const periodStart = `${year}-${String(month).padStart(2, "0")}-01`;
-  const periodEnd = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
-  return assignment.active &&
-    assignment.startDate <= periodEnd &&
-    (!assignment.endDate || assignment.endDate >= periodStart);
-}
+import {
+  getDoctorPayrollBranchIds,
+  getDraftPayrollsForInactiveBranches,
+  isPayrollBranchActive
+} from "../utils/payrollBranchEligibility";
 
 function isInternshipAssignmentActiveForPeriod(
   assignment: StaffInternshipAssignment,
@@ -121,9 +110,6 @@ export const Payroll: React.FC = () => {
     skipped: string[];
     failed: string[];
   } | null>(null);
-  const [preparationRetry, setPreparationRetry] = useState(0);
-  const attemptedPreparationRef = useRef<string | null>(null);
-
   // Generate Modal state
   const [genStaffId, setGenStaffId] = useState("");
   const [genBranchId, setGenBranchId] = useState("");
@@ -208,37 +194,54 @@ export const Payroll: React.FC = () => {
     loadData();
   }, [selectedMonth, selectedYear, currentUser?.role]);
 
-  useEffect(() => {
-    const periodKey = `${selectedYear}-${selectedMonth}`;
+  const getDoctorBranchIdsForPeriod = (doctor: DentalDoctor) => {
+    const linkedStaffBranchId = staffList.find(
+      (staff) => staff.id === doctor.staffId || staff.id === doctor.id
+    )?.branchId;
+    return getDoctorPayrollBranchIds(
+      doctor,
+      doctorAssignments,
+      selectedMonth,
+      selectedYear,
+      branches,
+      linkedStaffBranchId
+    );
+  };
+
+  const handlePreparePreviousCycle = async () => {
     if (
+      isPreparingCycle ||
       loading ||
       loadError ||
       currentUser?.role !== UserRole.SUPER_ADMIN ||
       selectedMonth !== previousPayrollPeriod.month ||
-      selectedYear !== previousPayrollPeriod.year ||
-      attemptedPreparationRef.current === periodKey
-    ) {
-      return;
-    }
+      selectedYear !== previousPayrollPeriod.year
+    ) return;
 
-    attemptedPreparationRef.current = periodKey;
     setIsPreparingCycle(true);
     setPreparationResult(null);
-    void (async () => {
+    try {
       const existingPayrollKeys = new Set(
         payrolls.map((payroll) => `${payroll.staffId}|${payroll.branchId || ""}`)
       );
       const recipients = new Map<string, { staffId: string; branchId: string | null }>();
+      const skipped: string[] = [];
       const addRecipient = (staffId: string, branchId: string | null) => {
         recipients.set(`${staffId}|${branchId || ""}`, { staffId, branchId });
       };
       staffList
-        .filter((staff) => staff.active && isPayrollBranchActive(staff.branchId, branches))
+        .filter((staff) =>
+          staff.active &&
+          staff.position !== StaffPosition.DOCTOR &&
+          !doctors.some((doctor) => doctor.id === staff.id || doctor.staffId === staff.id) &&
+          isPayrollBranchActive(staff.branchId, branches)
+        )
         .forEach((staff) => addRecipient(staff.id, staff.branchId || null));
       internshipAssignments.forEach((assignment) => {
         const assignedStaff = staffList.find((staff) => staff.id === assignment.staffId);
         if (
           assignedStaff?.active &&
+          assignedStaff.position !== StaffPosition.DOCTOR &&
           isInternshipAssignmentActiveForPeriod(assignment, selectedMonth, selectedYear) &&
           isPayrollBranchActive(assignment.branchId, branches)
         ) {
@@ -246,28 +249,15 @@ export const Payroll: React.FC = () => {
         }
       });
       doctors.filter((doctor) => doctor.active && doctor.isActive).forEach((doctor) => {
-        const candidateBranchIds = new Set(
-          doctorAssignments
-            .filter((assignment) =>
-              assignment.doctorId === doctor.id &&
-              isDoctorAssignmentActiveForPeriod(assignment, selectedMonth, selectedYear)
-            )
-            .map((assignment) => assignment.branchId)
-        );
-        if (doctor.assignedBranchId) candidateBranchIds.add(doctor.assignedBranchId);
-        if (candidateBranchIds.size === 0) {
-          addRecipient(doctor.staffId || doctor.id, null);
-        } else {
-          candidateBranchIds.forEach((branchId) => {
-            if (isPayrollBranchActive(branchId, branches)) {
-              addRecipient(doctor.staffId || doctor.id, branchId);
-            }
-          });
+        const branchIds = getDoctorBranchIdsForPeriod(doctor);
+        if (branchIds.length === 0) {
+          skipped.push(`${doctor.name}: tidak ada penempatan cabang aktif pada periode ini`);
+          return;
         }
+        branchIds.forEach((branchId) => addRecipient(doctor.staffId || doctor.id, branchId));
       });
 
       const prepared: string[] = [];
-      const skipped: string[] = [];
       const failed: string[] = [];
       for (const recipientEntry of recipients.values()) {
         if (existingPayrollKeys.has(`${recipientEntry.staffId}|${recipientEntry.branchId || ""}`)) continue;
@@ -299,26 +289,13 @@ export const Payroll: React.FC = () => {
       }
       setPreparationResult({ prepared, skipped, failed });
       if (prepared.length > 0) await loadData();
-    })().catch((error) => {
+    } catch (error) {
       const message = error instanceof Error ? error.message : "Kesalahan tidak diketahui.";
-      setLoadError(`Gagal menyiapkan draft payroll otomatis: ${message}`);
-    }).finally(() => setIsPreparingCycle(false));
-  }, [
-    loading,
-    loadError,
-    currentUser?.role,
-    selectedMonth,
-    selectedYear,
-    previousPayrollPeriod.month,
-    previousPayrollPeriod.year,
-    payrolls,
-    staffList,
-    doctors,
-    internshipAssignments,
-    doctorAssignments,
-    branches,
-    preparationRetry
-  ]);
+      setLoadError(`Gagal menyiapkan draft payroll: ${message}`);
+    } finally {
+      setIsPreparingCycle(false);
+    }
+  };
 
   const getBranchName = (branchId?: string | null) => {
     if (!branchId) return "";
@@ -390,34 +367,14 @@ export const Payroll: React.FC = () => {
 
     if (currentUser?.role === UserRole.BRANCH_ADMIN && currentUser.branchId) {
       filteredStaff = filteredStaff.filter((s) => s.branchId === currentUser.branchId);
-      const assignedDoctorIds = new Set(
-        doctorAssignments
-          .filter((assignment) =>
-            assignment.branchId === currentUser.branchId &&
-            isDoctorAssignmentActiveForPeriod(assignment, selectedMonth, selectedYear)
-          )
-          .map((assignment) => assignment.doctorId)
-      );
       filteredDoctors = filteredDoctors.filter(
-        (doctor) => doctor.assignedBranchId === currentUser.branchId || assignedDoctorIds.has(doctor.id)
+        (doctor) => getDoctorBranchIdsForPeriod(doctor).includes(currentUser.branchId!)
       );
     }
 
     filteredStaff = filteredStaff.filter((staff) => isPayrollBranchActive(staff.branchId, branches));
     filteredDoctors = filteredDoctors.filter((doctor) => {
-      const linkedStaff = staffList.find((staff) => staff.id === doctor.staffId);
-      const candidateBranchIds = new Set(
-        doctorAssignments
-          .filter((assignment) =>
-            assignment.doctorId === doctor.id &&
-            isDoctorAssignmentActiveForPeriod(assignment, selectedMonth, selectedYear)
-          )
-          .map((assignment) => assignment.branchId)
-      );
-      if (doctor.assignedBranchId) candidateBranchIds.add(doctor.assignedBranchId);
-      if (linkedStaff?.branchId) candidateBranchIds.add(linkedStaff.branchId);
-      return candidateBranchIds.size === 0 ||
-        Array.from(candidateBranchIds).some((branchId) => isPayrollBranchActive(branchId, branches));
+      return getDoctorBranchIdsForPeriod(doctor).length > 0;
     });
 
     return {
@@ -450,17 +407,7 @@ export const Payroll: React.FC = () => {
       });
     }
 
-    const assignedIds = new Set(
-      doctorAssignments
-        .filter((assignment) =>
-          assignment.doctorId === doctor.id &&
-          isDoctorAssignmentActiveForPeriod(assignment, selectedMonth, selectedYear)
-        )
-        .map((assignment) => assignment.branchId)
-    );
-    if (doctor.assignedBranchId) assignedIds.add(doctor.assignedBranchId);
-    const linkedStaff = staffList.find((staff) => staff.id === doctor.staffId);
-    if (linkedStaff?.branchId) assignedIds.add(linkedStaff.branchId);
+    const assignedIds = new Set(getDoctorBranchIdsForPeriod(doctor));
     if (currentUser?.role === UserRole.BRANCH_ADMIN) {
       return branches.filter((branch) =>
         isPayrollBranchActive(branch.id, branches) &&
@@ -496,9 +443,14 @@ export const Payroll: React.FC = () => {
         (!rule.effectiveStartDate || rule.effectiveStartDate <= periodDate) &&
         (!rule.effectiveEndDate || rule.effectiveEndDate >= periodDate)
       )?.branchId;
+      const selectedDoctorBranchIds = selectedDoctor
+        ? getDoctorBranchIdsForPeriod(selectedDoctor)
+        : [];
       const branchId = currentUser?.role === UserRole.BRANCH_ADMIN
         ? currentUser.branchId || ""
-        : selectedDoctor?.assignedBranchId || selectedStaff?.branchId || configuredBranchId || "";
+        : selectedDoctor
+          ? selectedDoctorBranchIds[0] || ""
+          : selectedStaff?.branchId || configuredBranchId || "";
       setGenBranchId(branchId);
       const matchesPeriod = (rule: StaffCompensationRule) =>
         rule.isActive &&
@@ -618,6 +570,13 @@ export const Payroll: React.FC = () => {
     }
     if (!isPayrollBranchActive(genBranchId, branches)) {
       setErrorMsg("Payroll tidak dapat dibuat karena cabang sudah nonaktif.");
+      return;
+    }
+    if (
+      doctors.some((doctor) => doctor.id === genStaffId || doctor.staffId === genStaffId) &&
+      !payrollBranchOptions.some((branch) => branch.id === genBranchId)
+    ) {
+      setErrorMsg("Pilih cabang tempat dokter aktif pada periode ini.");
       return;
     }
     setIsSubmitting(true);
@@ -906,8 +865,6 @@ export const Payroll: React.FC = () => {
     }
   };
 
-  const totalPayrollBudget = payrolls.reduce((sum, p) => sum + p.netSalary, 0);
-  const totalCommissions = payrolls.reduce((sum, p) => sum + p.totalCompensation, 0);
   const paymentSummary = useMemo(
     () => createPayrollPaymentSummary(payrolls, periodPayrollItems, staffList, doctors, selectedMonth, selectedYear),
     [payrolls, periodPayrollItems, staffList, doctors, selectedMonth, selectedYear]
@@ -922,26 +879,39 @@ export const Payroll: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
             <Banknote className="w-6 h-6 text-emerald-600" />
-            Penggajian Karyawan & Dokter (Monthly Payroll)
+            Payroll
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Kompilasi gaji pokok (Base Salary), akumulasi komisi tindakan, lembur, dan penerbitan slip gaji resmi
+            Periksa draft, tinjau, setujui, lalu catat pembayaran gaji.
           </p>
         </div>
 
         {currentUser?.role === UserRole.SUPER_ADMIN && (
-          <button
-            onClick={() => {
-              const defaultStaff = availableDoctorsFirst();
-              handleSelectStaffForPayroll(defaultStaff);
-              setErrorMsg("");
-              setShowGenerateModal(true);
-            }}
-            className="inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-lg text-xs font-semibold shadow-sm transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            Hitung & Generate Payroll Baru
-          </button>
+          <div className="flex flex-wrap gap-2">
+            {selectedMonth === previousPayrollPeriod.month && selectedYear === previousPayrollPeriod.year && (
+              <button
+                type="button"
+                onClick={() => void handlePreparePreviousCycle()}
+                disabled={isPreparingCycle || loading || Boolean(loadError)}
+                className="inline-flex items-center justify-center gap-2 border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${isPreparingCycle ? "animate-spin" : ""}`} />
+                {isPreparingCycle ? "Menyiapkan..." : "Siapkan draft periode sebelumnya"}
+              </button>
+            )}
+            <button
+              onClick={() => {
+                const defaultStaff = availableDoctorsFirst();
+                handleSelectStaffForPayroll(defaultStaff);
+                setErrorMsg("");
+                setShowGenerateModal(true);
+              }}
+              className="inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-lg text-xs font-semibold shadow-sm transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              Buat payroll manual
+            </button>
+          </div>
         )}
       </div>
 
@@ -958,45 +928,6 @@ export const Payroll: React.FC = () => {
         </div>
       )}
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
-            <DollarSign className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Payroll Bersih + Honor Eksternal</div>
-            <div className="text-base font-bold text-slate-900 mt-0.5">
-              Rp {totalPayrollBudget.toLocaleString("id-ID")}
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-teal-50 text-teal-600 flex items-center justify-center font-bold">
-            <CheckCircle2 className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Total Komisi Tindakan</div>
-            <div className="text-base font-bold text-teal-700 mt-0.5">
-              Rp {totalCommissions.toLocaleString("id-ID")}
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
-            <FileCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Slip Terbit Periode Ini</div>
-            <div className="text-base font-bold text-slate-900 mt-0.5">
-              {payrolls.length} Karyawan / Dokter
-            </div>
-          </div>
-        </div>
-      </div>
-
       {/* Period Filter */}
       <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -1004,7 +935,10 @@ export const Payroll: React.FC = () => {
           <span className="text-xs font-bold text-slate-800">Periode Penggajian:</span>
           <select
             value={selectedMonth}
-            onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
+            onChange={(e) => {
+              setPreparationResult(null);
+              setSelectedMonth(parseInt(e.target.value));
+            }}
             className="text-xs border border-slate-200 rounded-lg px-3 py-1.5 bg-slate-50 font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             <option value={1}>Januari</option>
@@ -1023,7 +957,10 @@ export const Payroll: React.FC = () => {
 
           <select
             value={selectedYear}
-            onChange={(e) => setSelectedYear(parseInt(e.target.value))}
+            onChange={(e) => {
+              setPreparationResult(null);
+              setSelectedYear(parseInt(e.target.value));
+            }}
             className="text-xs border border-slate-200 rounded-lg px-3 py-1.5 bg-slate-50 font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             {availableYears.map((year) => <option key={year} value={year}>{year}</option>)}
@@ -1075,6 +1012,8 @@ export const Payroll: React.FC = () => {
       </section>
 
       {currentUser?.role === UserRole.SUPER_ADMIN && (
+        isPreparingCycle || preparationResult?.failed.length || preparationResult?.skipped.length
+      ) && (
         <section
           className={`rounded-xl border p-3 text-xs ${
             preparationResult?.failed.length
@@ -1088,23 +1027,11 @@ export const Payroll: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <strong>
               {isPreparingCycle
-                ? "Menyiapkan draft pembayaran periode sebelumnya..."
-                : preparationResult
-                  ? `${preparationResult.prepared.length} draft disiapkan otomatis`
-                  : "Draft payroll periode sebelumnya disiapkan saat halaman dibuka."}
+                ? "Menyiapkan draft untuk periode ini..."
+                : preparationResult?.failed.length
+                  ? "Ada draft yang gagal disiapkan"
+                  : "Beberapa calon penerima dilewati"}
             </strong>
-            {!isPreparingCycle && (preparationResult?.skipped.length || preparationResult?.failed.length) ? (
-              <button
-                type="button"
-                onClick={() => {
-                  attemptedPreparationRef.current = null;
-                  setPreparationRetry((attempt) => attempt + 1);
-                }}
-                className="font-semibold underline underline-offset-2"
-              >
-                Coba lagi
-              </button>
-            ) : null}
           </div>
           {preparationResult?.skipped.map((warning) => (
             <p key={warning} className="mt-1">{warning}</p>
@@ -1112,9 +1039,6 @@ export const Payroll: React.FC = () => {
           {preparationResult?.failed.map((failure) => (
             <p key={failure} className="mt-1">{failure}</p>
           ))}
-          {preparationResult?.prepared.length ? (
-            <p className="mt-1">Draft baru: {preparationResult.prepared.join(", ")}.</p>
-          ) : null}
         </section>
       )}
 
