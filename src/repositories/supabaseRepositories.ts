@@ -4735,9 +4735,21 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
 
   async getTreatmentJobs(): Promise<TreatmentJob[]> {
     ensureSupabaseConnected();
-    const { data, error } = await supabase.from("treatment_jobs").select("*").order("created_at", { ascending: false });
-    if (error) return handleSupabaseReadError("treatment_jobs", error, []);
-    return (data || []).map(this.mapTreatmentFromDb);
+    const pageSize = 1000;
+    const treatments: TreatmentJob[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("treatment_jobs")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
+      if (error) return handleSupabaseReadError("treatment_jobs", error, []);
+      const page = data || [];
+      treatments.push(...page.map(this.mapTreatmentFromDb));
+      if (page.length < pageSize) break;
+    }
+    return treatments;
   }
 
   async getTreatmentJobById(id: string): Promise<TreatmentJob | null> {
