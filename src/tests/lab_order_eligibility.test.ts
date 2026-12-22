@@ -3,6 +3,7 @@ import { TreatmentJobStatus } from "../types/domain";
 import {
   isLabOrderCandidateService,
   isLateLabOrderCorrectionCandidate,
+  isLabOrderResolved,
   isPendingLabOrderTreatment
 } from "../utils/labOrderEligibility";
 
@@ -94,5 +95,40 @@ describe("isLateLabOrderCorrectionCandidate", () => {
     )).toBe(false);
     expect(isLateLabOrderCorrectionCandidate(treatment, service, true, "branch-1")).toBe(false);
     expect(isLateLabOrderCorrectionCandidate(treatment, service, false, "branch-2")).toBe(false);
+  });
+});
+
+describe("isLabOrderResolved", () => {
+  it("archives received orders only after the lab invoice and treatment are closed", () => {
+    expect(isLabOrderResolved({
+      status: "RECEIVED",
+      invoiceReceivedAt: "2026-12-22T02:00:00.000Z"
+    }, TreatmentJobStatus.SELESAI)).toBe(true);
+    expect(isLabOrderResolved({
+      status: "RECEIVED",
+      invoiceReceivedAt: "2026-12-22T02:00:00.000Z"
+    }, TreatmentJobStatus.DISERAHKAN)).toBe(true);
+  });
+
+  it("keeps orders active while the lab invoice or clinical treatment is still pending", () => {
+    expect(isLabOrderResolved({
+      status: "RECEIVED",
+      invoiceReceivedAt: null
+    }, TreatmentJobStatus.SELESAI)).toBe(false);
+    expect(isLabOrderResolved({
+      status: "RECEIVED",
+      invoiceReceivedAt: "2026-12-22T02:00:00.000Z"
+    }, TreatmentJobStatus.MENUNGGU_LAB)).toBe(false);
+    expect(isLabOrderResolved({
+      status: "IN_PROGRESS",
+      invoiceReceivedAt: null
+    }, TreatmentJobStatus.SELESAI)).toBe(false);
+  });
+
+  it("places cancelled orders in history", () => {
+    expect(isLabOrderResolved({
+      status: "CANCELLED",
+      invoiceReceivedAt: null
+    })).toBe(true);
   });
 });
