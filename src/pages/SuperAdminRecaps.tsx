@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
+import * as XLSX from "xlsx";
 import {
   AlertCircle,
   BarChart3,
   Building2,
   Clock3,
+  Download,
   FileSearch,
   Percent,
   RefreshCw,
@@ -16,12 +18,20 @@ import { useApp } from "../context/AppContext";
 import { isSupabaseConfigured, supabase } from "../lib/supabase";
 import {
   CompensationAccrual,
+  AccountCategory,
+  DentalBranch,
+  DentalDoctor,
   Invoice,
   InvoiceItem,
+  JournalSourceType,
+  JournalStatus,
+  NormalBalance,
   OvertimeRecord,
+  PatientProfile,
   PatientVisit,
   PatientVisitAnalyticsRecord,
   PayrollStatus,
+  Staff,
   StaffPosition,
   UserRole
 } from "../types/domain";
@@ -37,6 +47,13 @@ import {
   RECAP_ROWS_PER_PAGE
 } from "../utils/superAdminRecaps";
 import { getOperationalDateString, getTodayDateString } from "../utils/dateUtils";
+import {
+  createSuperAdminRecapWorkbook,
+  RecapExcelBankBalance,
+  RecapExcelCompensation,
+  RecapExcelExpense,
+  RecapExcelOvertime
+} from "../utils/superAdminRecapExcel";
 
 type RecapTab = "JAPEL" | "STAFF_INCENTIVES" | "OVERTIME" | "DOCTOR_TAX" | "FU_RANKING" | "HISTORY";
 
@@ -114,6 +131,37 @@ interface PayrollItemDbRow {
   type: "EARNING" | "DEDUCTION";
   amount_snapshot: number;
   description_snapshot: string;
+}
+
+interface ExpenseJournalExportDbRow {
+  id: string;
+  journal_number: string;
+  journal_date: string;
+  branch_id: string | null;
+  description: string;
+  source_id: string | null;
+  payment_method: string | null;
+  cash_source: string | null;
+  total_debit: number | string;
+}
+
+interface ReversalExportDbRow {
+  reversal_of_journal_id: string | null;
+}
+
+interface BankAccountExportDbRow {
+  id: string;
+  code: string;
+  name: string;
+  normal_balance: string;
+  is_active: boolean | null;
+}
+
+interface BankLedgerExportDbRow {
+  account_id: string;
+  branch_id: string | null;
+  debit: number | string;
+  credit: number | string;
 }
 
 interface TaxRecapRow {
@@ -213,6 +261,188 @@ async function loadPatientNames(
   return patientNameById;
 }
 
+interface CompensationRecapLoadArgs {
+  startInclusive: string;
+  endExclusive: string;
+  branchFilter: string;
+  branches: DentalBranch[];
+  doctors: DentalDoctor[];
+  staff: Staff[];
+  patients: PatientProfile[];
+}
+
+async function loadCompensationRecapRows({
+  startInclusive,
+  endExclusive,
+  branchFilter,
+  branches,
+  doctors,
+  staff,
+  patients
+}: CompensationRecapLoadArgs): Promise<{
+  japelRows: RecapAccrualRow[];
+  staffIncentiveRows: RecapAccrualRow[];
+}> {
+  const accrualDbRows = await loadPagedRows<AccrualDbRow>((from, to) => {
+    let query = supabase
+      .from("compensation_accruals")
+      .select("id,staff_id,branch_id,rule_type_snapshot,amount,source_id,accrued_at")
+      .gte("accrued_at", startInclusive)
+      .lt("accrued_at", endExclusive)
+      .order("accrued_at", { ascending: false });
+    if (branchFilter !== "ALL") query = query.eq("branch_id", branchFilter);
+    return query.range(from, to);
+  }, "Gagal memuat akrual kompensasi");
+
+  const directTreatmentIds = new Set<string>();
+  const treatmentIds = new Set<string>();
+  const referralVisitIds = new Set<string>();
+  for (const accrual of accrualDbRows) {
+    if (UUID_PATTERN.test(accrual.source_id)) {
+      directTreatmentIds.add(accrual.source_id);
+      treatmentIds.add(accrual.source_id);
+      continue;
+    }
+    const referralSource = parseReferralAccrualSourceId(accrual.source_id);
+    if (!referralSource) continue;
+    if (referralSource.treatmentId) {
+      treatmentIds.add(referralSource.treatmentId);
+    } else {
+      referralVisitIds.add(referralSource.visitId);
+    }
+  }
+
+  const treatments: TreatmentDbRow[] = [];
+  for (const ids of chunk([...treatmentIds], QUERY_BATCH_SIZE)) {
+    const batch = await loadPagedRows<TreatmentDbRow>((from, to) =>
+      supabase
+        .from("treatment_jobs")
+        .select("id,patient_id,branch_id,visit_id,service_name_snapshot")
+        .in("id", ids)
+        .range(from, to),
+    "Gagal memuat rincian tindakan untuk rekap");
+    treatments.push(...batch);
+  }
+  for (const ids of chunk([...referralVisitIds], QUERY_BATCH_SIZE)) {
+    const batch = await loadPagedRows<TreatmentDbRow>((from, to) =>
+      supabase
+        .from("treatment_jobs")
+        .select("id,patient_id,branch_id,visit_id,service_name_snapshot")
+        .in("visit_id", ids)
+        .range(from, to),
+    "Gagal memuat rincian tindakan untuk referral");
+    treatments.push(...batch);
+  }
+
+  const invoiceItems: InvoiceItemDbRow[] = [];
+  for (const ids of chunk([...directTreatmentIds], QUERY_BATCH_SIZE)) {
+    const batch = await loadPagedRows<InvoiceItemDbRow>((from, to) =>
+      supabase
+        .from("invoice_items")
+        .select("invoice_id,treatment_job_id")
+        .in("treatment_job_id", ids)
+        .range(from, to),
+    "Gagal memuat rincian invoice tindakan");
+    invoiceItems.push(...batch);
+  }
+  const invoiceIds = [...new Set(invoiceItems.map((item) => item.invoice_id))];
+  const invoiceStatuses: InvoiceStatusDbRow[] = [];
+  for (const ids of chunk(invoiceIds, QUERY_BATCH_SIZE)) {
+    const batch = await loadPagedRows<InvoiceStatusDbRow>((from, to) =>
+      supabase.from("invoices").select("id,status").in("id", ids).range(from, to),
+    "Gagal memeriksa status invoice tindakan");
+    invoiceStatuses.push(...batch);
+  }
+  const paidTreatmentIds = new Set(
+    invoiceItems
+      .filter((item) => invoiceStatuses.some((invoice) =>
+        invoice.id === item.invoice_id && invoice.status === "PAID"
+      ))
+      .map((item) => item.treatment_job_id)
+      .filter((id): id is string => Boolean(id))
+  );
+  const treatmentById = new Map(treatments.map((treatment) => [treatment.id, treatment]));
+  const treatmentByVisitId = new Map(treatments.map((treatment) => [treatment.visit_id, treatment]));
+  const branchNameById = new Map(branches.map((branch) => [branch.id, branch.name]));
+  const patientNameById = await loadPatientNames(
+    treatments.map((treatment) => treatment.patient_id),
+    patients
+  );
+  const treatmentForAccrual = (accrual: CompensationAccrual): TreatmentDbRow | undefined => {
+    const directTreatment = treatmentById.get(accrual.sourceId);
+    if (directTreatment) return directTreatment;
+    const referralSource = parseReferralAccrualSourceId(accrual.sourceId);
+    if (!referralSource) return undefined;
+    return referralSource.treatmentId
+      ? treatmentById.get(referralSource.treatmentId)
+      : treatmentByVisitId.get(referralSource.visitId);
+  };
+  const doctorByStaffId = new Map<string, DentalDoctor>();
+  for (const doctor of doctors) {
+    doctorByStaffId.set(doctor.id, doctor);
+    if (doctor.staffId) doctorByStaffId.set(doctor.staffId, doctor);
+  }
+  const staffById = new Map(staff.map((person) => [person.id, person]));
+  const accruals: CompensationAccrual[] = accrualDbRows.map((row) => ({
+    id: row.id,
+    staffId: row.staff_id,
+    branchId: row.branch_id,
+    ruleTypeSnapshot: row.rule_type_snapshot || undefined,
+    amount: Number(row.amount) || 0,
+    sourceId: row.source_id,
+    accruedAt: row.accrued_at
+  }));
+  const japelRows: RecapAccrualRow[] = [];
+  const staffIncentiveRows: RecapAccrualRow[] = [];
+
+  for (const accrual of accruals) {
+    const ruleType = accrual.ruleTypeSnapshot || "";
+    const treatment = treatmentForAccrual(accrual);
+    const doctor = doctorByStaffId.get(accrual.staffId);
+    const staffMember = staffById.get(accrual.staffId);
+    const patientId = treatment?.patient_id;
+    const branchId = accrual.branchId || treatment?.branch_id || null;
+    const common = {
+      id: accrual.id,
+      date: getOperationalDateString(accrual.accruedAt),
+      branchId,
+      branchName: branchId ? branchNameById.get(branchId) || "Cabang" : "Semua cabang",
+      staffId: accrual.staffId,
+      amount: accrual.amount,
+      type: ruleType,
+      patientName: patientId ? patientNameById.get(patientId) || "Pasien" : "Pasien",
+      treatmentName: treatment?.service_name_snapshot || "Rujukan kunjungan"
+    };
+
+    if (
+      doctor
+      && ["PERCENTAGE", "FIXED_PER_TREATMENT"].includes(ruleType)
+      && treatment
+      && paidTreatmentIds.has(treatment.id)
+    ) {
+      japelRows.push({
+        ...common,
+        staffName: doctor.name,
+        position: "Dokter"
+      });
+    }
+
+    if (
+      staffMember
+      && [StaffPosition.ASSISTANT, StaffPosition.BRANCH_ADMIN].includes(staffMember.position)
+      && ["PERCENTAGE", "FIXED_PER_TREATMENT", "STAFF_VISIT_REFERRAL"].includes(ruleType)
+    ) {
+      staffIncentiveRows.push({
+        ...common,
+        staffName: staffMember.fullName,
+        position: staffMember.position === StaffPosition.ASSISTANT ? "Asisten" : "Admin"
+      });
+    }
+  }
+
+  return { japelRows, staffIncentiveRows };
+}
+
 function formatCurrency(value: number): string {
   return `Rp ${Math.round(value).toLocaleString("id-ID")}`;
 }
@@ -243,9 +473,11 @@ export const SuperAdminRecaps: React.FC = () => {
     currentUser,
     selectedBranchId,
     branches,
+    accounts,
     patients,
     doctors,
     staff,
+    accountingRepo,
     bookingRepo,
     invoiceRepo,
     paymentRepo,
@@ -259,6 +491,7 @@ export const SuperAdminRecaps: React.FC = () => {
   const [endMonth, setEndMonth] = useState(currentMonth);
   const [branchFilter, setBranchFilter] = useState(selectedBranchId || "ALL");
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [accrualRows, setAccrualRows] = useState<RecapAccrualRow[]>([]);
@@ -304,145 +537,18 @@ export const SuperAdminRecaps: React.FC = () => {
 
       try {
         if (activeTab === "JAPEL" || activeTab === "STAFF_INCENTIVES") {
-          const accrualDbRows = await loadPagedRows<AccrualDbRow>((from, to) => {
-            let query = supabase
-              .from("compensation_accruals")
-              .select("id,staff_id,branch_id,rule_type_snapshot,amount,source_id,accrued_at")
-              .gte("accrued_at", monthRange.startInclusive)
-              .lt("accrued_at", monthRange.endExclusive)
-              .order("accrued_at", { ascending: false });
-            if (branchFilter !== "ALL") query = query.eq("branch_id", branchFilter);
-            return query.range(from, to);
-          }, "Gagal memuat akrual kompensasi");
-
-          const directTreatmentIds = new Set<string>();
-          const treatmentIds = new Set<string>();
-          const referralVisitIds = new Set<string>();
-          for (const accrual of accrualDbRows) {
-            if (UUID_PATTERN.test(accrual.source_id)) {
-              directTreatmentIds.add(accrual.source_id);
-              treatmentIds.add(accrual.source_id);
-              continue;
-            }
-            const referralSource = parseReferralAccrualSourceId(accrual.source_id);
-            if (!referralSource) continue;
-            if (referralSource.treatmentId) {
-              treatmentIds.add(referralSource.treatmentId);
-            } else {
-              referralVisitIds.add(referralSource.visitId);
-            }
-          }
-          const treatments: TreatmentDbRow[] = [];
-          for (const ids of chunk([...treatmentIds], QUERY_BATCH_SIZE)) {
-            const batch = await loadPagedRows<TreatmentDbRow>((from, to) =>
-              supabase
-                .from("treatment_jobs")
-                .select("id,patient_id,branch_id,visit_id,service_name_snapshot")
-                .in("id", ids)
-                .range(from, to),
-            "Gagal memuat rincian tindakan untuk rekap");
-            treatments.push(...batch);
-          }
-          for (const ids of chunk([...referralVisitIds], QUERY_BATCH_SIZE)) {
-            const batch = await loadPagedRows<TreatmentDbRow>((from, to) =>
-              supabase
-                .from("treatment_jobs")
-                .select("id,patient_id,branch_id,visit_id,service_name_snapshot")
-                .in("visit_id", ids)
-                .range(from, to),
-            "Gagal memuat rincian tindakan untuk referral");
-            treatments.push(...batch);
-          }
-
-          const invoiceItems: InvoiceItemDbRow[] = [];
-          for (const ids of chunk([...directTreatmentIds], QUERY_BATCH_SIZE)) {
-            const batch = await loadPagedRows<InvoiceItemDbRow>((from, to) =>
-              supabase
-                .from("invoice_items")
-                .select("invoice_id,treatment_job_id")
-                .in("treatment_job_id", ids)
-                .range(from, to),
-            "Gagal memuat rincian invoice tindakan");
-            invoiceItems.push(...batch);
-          }
-          const invoiceIds = [...new Set(invoiceItems.map((item) => item.invoice_id))];
-          const invoiceStatuses: InvoiceStatusDbRow[] = [];
-          for (const ids of chunk(invoiceIds, QUERY_BATCH_SIZE)) {
-            const batch = await loadPagedRows<InvoiceStatusDbRow>((from, to) =>
-              supabase.from("invoices").select("id,status").in("id", ids).range(from, to),
-            "Gagal memeriksa status invoice tindakan");
-            invoiceStatuses.push(...batch);
-          }
-          const paidTreatmentIds = new Set(
-            invoiceItems
-              .filter((item) => invoiceStatuses.some((invoice) =>
-                invoice.id === item.invoice_id && invoice.status === "PAID"
-              ))
-              .map((item) => item.treatment_job_id)
-              .filter((id): id is string => Boolean(id))
-          );
-          const treatmentById = new Map(treatments.map((treatment) => [treatment.id, treatment]));
-          const treatmentByVisitId = new Map(treatments.map((treatment) => [treatment.visit_id, treatment]));
-          const branchNameById = new Map(branches.map((branch) => [branch.id, branch.name]));
-          const patientNameById = await loadPatientNames(
-            treatments.map((treatment) => treatment.patient_id),
+          const recapRows = await loadCompensationRecapRows({
+            startInclusive: monthRange.startInclusive,
+            endExclusive: monthRange.endExclusive,
+            branchFilter,
+            branches,
+            doctors,
+            staff,
             patients
-          );
-          const treatmentForAccrual = (accrual: CompensationAccrual): TreatmentDbRow | undefined => {
-            const directTreatment = treatmentById.get(accrual.sourceId);
-            if (directTreatment) return directTreatment;
-            const referralSource = parseReferralAccrualSourceId(accrual.sourceId);
-            if (!referralSource) return undefined;
-            return referralSource.treatmentId
-              ? treatmentById.get(referralSource.treatmentId)
-              : treatmentByVisitId.get(referralSource.visitId);
-          };
-          const doctorByStaffId = new Map<string, (typeof doctors)[number]>();
-          for (const doctor of doctors) {
-            doctorByStaffId.set(doctor.id, doctor);
-            if (doctor.staffId) doctorByStaffId.set(doctor.staffId, doctor);
-          }
-          const staffById = new Map(staff.map((person) => [person.id, person]));
-          const accruals: CompensationAccrual[] = accrualDbRows.map((row) => ({
-            id: row.id,
-            staffId: row.staff_id,
-            branchId: row.branch_id,
-            ruleTypeSnapshot: row.rule_type_snapshot || undefined,
-            amount: Number(row.amount) || 0,
-            sourceId: row.source_id,
-            accruedAt: row.accrued_at
-          }));
-          const selectedRows = accruals.flatMap((accrual) => {
-            const isJapel = activeTab === "JAPEL";
-            const ruleType = accrual.ruleTypeSnapshot || "";
-            const treatment = treatmentForAccrual(accrual);
-            const doctor = doctorByStaffId.get(accrual.staffId);
-            const staffMember = staffById.get(accrual.staffId);
-            if (isJapel) {
-              if (!doctor || !["PERCENTAGE", "FIXED_PER_TREATMENT"].includes(ruleType)) return [];
-              if (!treatment || !paidTreatmentIds.has(treatment.id)) return [];
-            } else {
-              if (!staffMember ||
-                ![StaffPosition.ASSISTANT, StaffPosition.BRANCH_ADMIN].includes(staffMember.position) ||
-                !["PERCENTAGE", "FIXED_PER_TREATMENT", "STAFF_VISIT_REFERRAL"].includes(ruleType)) return [];
-            }
-            const patientId = treatment?.patient_id;
-            const branchId = accrual.branchId || treatment?.branch_id || null;
-            return [{
-              id: accrual.id,
-              date: getOperationalDateString(accrual.accruedAt),
-              branchId,
-              branchName: branchId ? branchNameById.get(branchId) || "Cabang" : "Semua cabang",
-              staffId: accrual.staffId,
-              staffName: doctor?.name || staffMember?.fullName || "Staf",
-              position: doctor ? "Dokter" : staffMember?.position === StaffPosition.ASSISTANT ? "Asisten" : "Admin",
-              amount: accrual.amount,
-              type: ruleType,
-              patientName: patientId ? patientNameById.get(patientId) || "Pasien" : "Pasien",
-              treatmentName: treatment?.service_name_snapshot || "Rujukan kunjungan"
-            }];
           });
-          if (!cancelled) setAccrualRows(selectedRows);
+          if (!cancelled) {
+            setAccrualRows(activeTab === "JAPEL" ? recapRows.japelRows : recapRows.staffIncentiveRows);
+          }
         } else if (activeTab === "OVERTIME") {
           const rows = await loadPagedRows<OvertimeDbRow>((from, to) => {
             let query = supabase
@@ -773,6 +879,167 @@ export const SuperAdminRecaps: React.FC = () => {
     setReloadKey((value) => value + 1);
   };
 
+  const handleExportExcel = async () => {
+    if (!monthRange || !dateRange || currentUser?.role !== UserRole.SUPER_ADMIN || !isSupabaseConfigured) {
+      setError("Ekspor memerlukan rentang bulan yang valid, koneksi Supabase, dan akses Super Admin.");
+      return;
+    }
+
+    setExporting(true);
+    setError(null);
+    try {
+      const branchNameById = new Map(branches.map((branch) => [branch.id, branch.name]));
+      const expenseDbRows = await loadPagedRows<ExpenseJournalExportDbRow>((from, to) => {
+        let query = supabase
+          .from("journal_entries")
+          .select("id,journal_number,journal_date,branch_id,description,source_id,payment_method,cash_source,total_debit")
+          .eq("source_type", JournalSourceType.EXPENSE)
+          .eq("status", JournalStatus.POSTED)
+          .gte("journal_date", dateRange.startDate)
+          .lte("journal_date", dateRange.endDate)
+          .order("journal_date", { ascending: false });
+        if (branchFilter !== "ALL") query = query.eq("branch_id", branchFilter);
+        return query.range(from, to);
+      }, "Gagal memuat data pengeluaran");
+
+      const expenseJournalIds = expenseDbRows.map((row) => row.id);
+      const reversalRows: ReversalExportDbRow[] = [];
+      for (const ids of chunk(expenseJournalIds, QUERY_BATCH_SIZE)) {
+        const batch = await loadPagedRows<ReversalExportDbRow>((from, to) =>
+          supabase
+            .from("journal_entries")
+            .select("reversal_of_journal_id")
+            .in("reversal_of_journal_id", ids)
+            .range(from, to),
+        "Gagal memeriksa pembatalan pengeluaran");
+        reversalRows.push(...batch);
+      }
+      const reversedJournalIds = new Set(
+        reversalRows.map((row) => row.reversal_of_journal_id).filter((id): id is string => Boolean(id))
+      );
+      const expenses: RecapExcelExpense[] = expenseDbRows
+        .filter((row) =>
+          !row.source_id?.startsWith("RECURRING_SETTLEMENT:") && !reversedJournalIds.has(row.id)
+        )
+        .map((row) => ({
+          branchId: row.branch_id,
+          branchName: row.branch_id ? branchNameById.get(row.branch_id) || "Cabang" : "Tidak diketahui",
+          date: row.journal_date,
+          journalNumber: row.journal_number,
+          description: row.description,
+          paymentMethod: row.payment_method || "-",
+          cashSource: row.cash_source || "-",
+          amount: Number(row.total_debit) || 0
+        }));
+
+      const [compensationRows, overtimeDbRows, ledgerRows] = await Promise.all([
+        loadCompensationRecapRows({
+          startInclusive: monthRange.startInclusive,
+          endExclusive: monthRange.endExclusive,
+          branchFilter,
+          branches,
+          doctors,
+          staff,
+          patients
+        }),
+        loadPagedRows<OvertimeDbRow>((from, to) => {
+          let query = supabase
+            .from("overtime_records")
+            .select("id,staff_id,branch_id,date,overtime_minutes,approved_overtime_minutes,overtime_amount_snapshot,status")
+            .gte("date", dateRange.startDate)
+            .lte("date", dateRange.endDate)
+            .order("date", { ascending: false });
+          if (branchFilter !== "ALL") query = query.eq("branch_id", branchFilter);
+          return query.range(from, to);
+        }, "Gagal memuat data lembur"),
+        accountingRepo.getLedgerEntries({
+          branchId: branchFilter === "ALL" ? undefined : branchFilter,
+          dateTo: dateRange.endDate
+        }, currentUser.role, currentUser.assignedBranchId || currentUser.branchId)
+      ]);
+
+      const bankAccounts = accounts.filter((account) =>
+        account.isActive && account.accountCategory === AccountCategory.BANK
+      );
+      const bankAccountById = new Map(bankAccounts.map((account) => [account.id, account]));
+      const bankBalanceByBranchAccount = new Map<string, {
+        branchId: string;
+        accountId: string;
+        balance: number;
+      }>();
+      for (const entry of ledgerRows) {
+        const account = bankAccountById.get(entry.accountId);
+        if (!account) continue;
+        const key = `${entry.branchId}:${entry.accountId}`;
+        const current = bankBalanceByBranchAccount.get(key) || {
+          branchId: entry.branchId,
+          accountId: entry.accountId,
+          balance: 0
+        };
+        current.balance += account.normalBalance === NormalBalance.DEBIT
+          ? entry.debit - entry.credit
+          : entry.credit - entry.debit;
+        bankBalanceByBranchAccount.set(key, current);
+      }
+      const bankBalances: RecapExcelBankBalance[] = [...bankBalanceByBranchAccount.values()].map((row) => {
+        const account = bankAccountById.get(row.accountId);
+        return {
+          branchId: row.branchId,
+          branchName: branchNameById.get(row.branchId) || "Cabang",
+          accountCode: account?.code || "-",
+          accountName: account?.name || "Rekening",
+          balance: row.balance
+        };
+      });
+
+      const staffById = new Map(staff.map((person) => [person.id, person]));
+      const overtime: RecapExcelOvertime[] = overtimeDbRows
+        .filter((row) => {
+          const person = staffById.get(row.staff_id);
+          return person?.position === StaffPosition.ASSISTANT || person?.position === StaffPosition.BRANCH_ADMIN;
+        })
+        .map((row) => ({
+          branchId: row.branch_id,
+          branchName: branchNameById.get(row.branch_id) || "Cabang",
+          date: row.date,
+          staffName: staffById.get(row.staff_id)?.fullName || "Staf",
+          minutes: Number(row.approved_overtime_minutes ?? row.overtime_minutes) || 0,
+          status: row.status,
+          amount: Number(row.overtime_amount_snapshot) || 0
+        }));
+      const toExcelCompensation = (rows: RecapAccrualRow[]): RecapExcelCompensation[] =>
+        rows.map((row) => ({
+          branchId: row.branchId,
+          branchName: row.branchName,
+          date: row.date,
+          staffName: row.staffName,
+          position: row.position,
+          patientName: row.patientName,
+          treatmentName: row.treatmentName,
+          type: row.type,
+          amount: row.amount
+        }));
+
+      const workbook = createSuperAdminRecapWorkbook({
+        periodLabel: `${startMonth} - ${endMonth}`,
+        balanceAsOf: dateRange.endDate,
+        branches: branches
+          .filter((branch) => branchFilter === "ALL" || branch.id === branchFilter)
+          .map((branch) => ({ id: branch.id, name: branch.name })),
+        expenses,
+        bankBalances,
+        doctorJapel: toExcelCompensation(compensationRows.japelRows),
+        staffIncentives: toExcelCompensation(compensationRows.staffIncentiveRows),
+        overtime
+      });
+      XLSX.writeFile(workbook, `rekapan-super-admin-${startMonth}-sampai-${endMonth}.xlsx`);
+    } catch (exportError) {
+      setError(exportError instanceof Error ? exportError.message : "Gagal mengekspor rekap Excel.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-4 pb-12 sm:p-6 lg:p-8" id="super-admin-recaps-page">
       <header className="flex flex-col gap-3 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
@@ -784,15 +1051,26 @@ export const SuperAdminRecaps: React.FC = () => {
           <h1 className="mt-1 text-2xl font-bold text-slate-900">Rekapan Operasional</h1>
           <p className="mt-1 text-sm text-slate-500">Japel, insentif staf, lembur, pajak dokter, FU, dan pencarian riwayat.</p>
         </div>
-        <button
-          type="button"
-          onClick={() => setReloadKey((value) => value + 1)}
-          disabled={loading}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-          Perbarui
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setReloadKey((value) => value + 1)}
+            disabled={loading || exporting}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            Perbarui
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportExcel()}
+            disabled={exporting || loading || !monthRange || !dateRange}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+          >
+            <Download className="h-4 w-4" />
+            {exporting ? "Menyiapkan Excel..." : "Ekspor Excel"}
+          </button>
+        </div>
       </header>
 
       <section className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-3">
