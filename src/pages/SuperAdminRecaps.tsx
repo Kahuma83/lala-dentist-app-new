@@ -477,7 +477,6 @@ export const SuperAdminRecaps: React.FC = () => {
     patients,
     doctors,
     staff,
-    accountingRepo,
     bookingRepo,
     invoiceRepo,
     paymentRepo,
@@ -932,7 +931,10 @@ export const SuperAdminRecaps: React.FC = () => {
           amount: Number(row.total_debit) || 0
         }));
 
-      const [compensationRows, overtimeDbRows, ledgerRows] = await Promise.all([
+      const bankAccounts = accounts.filter((account) =>
+        account.isActive && account.accountCategory === AccountCategory.BANK
+      );
+      const [compensationRows, overtimeDbRows, bankLedgerRows] = await Promise.all([
         loadCompensationRecapRows({
           startInclusive: monthRange.startInclusive,
           endExclusive: monthRange.endExclusive,
@@ -952,33 +954,47 @@ export const SuperAdminRecaps: React.FC = () => {
           if (branchFilter !== "ALL") query = query.eq("branch_id", branchFilter);
           return query.range(from, to);
         }, "Gagal memuat data lembur"),
-        accountingRepo.getLedgerEntries({
-          branchId: branchFilter === "ALL" ? undefined : branchFilter,
-          dateTo: dateRange.endDate
-        }, currentUser.role, currentUser.assignedBranchId || currentUser.branchId)
+        (async () => {
+          const rows: BankLedgerExportDbRow[] = [];
+          for (const accountIds of chunk(bankAccounts.map((account) => account.id), QUERY_BATCH_SIZE)) {
+            const batch = await loadPagedRows<BankLedgerExportDbRow>((from, to) => {
+              let query = supabase
+                .from("journal_lines")
+                .select("account_id,branch_id,debit,credit,journal:journal_entries!inner(journal_date,status)")
+                .in("account_id", accountIds)
+                .eq("journal.status", JournalStatus.POSTED)
+                .lte("journal.journal_date", dateRange.endDate)
+                .order("id", { ascending: true });
+              if (branchFilter !== "ALL") query = query.eq("branch_id", branchFilter);
+              return query.range(from, to);
+            }, "Gagal memuat saldo rekening");
+            rows.push(...batch);
+          }
+          return rows;
+        })()
       ]);
 
-      const bankAccounts = accounts.filter((account) =>
-        account.isActive && account.accountCategory === AccountCategory.BANK
-      );
       const bankAccountById = new Map(bankAccounts.map((account) => [account.id, account]));
       const bankBalanceByBranchAccount = new Map<string, {
         branchId: string;
         accountId: string;
         balance: number;
       }>();
-      for (const entry of ledgerRows) {
-        const account = bankAccountById.get(entry.accountId);
+      for (const entry of bankLedgerRows) {
+        const account = bankAccountById.get(entry.account_id);
         if (!account) continue;
-        const key = `${entry.branchId}:${entry.accountId}`;
+        const branchId = entry.branch_id || "unassigned";
+        const key = `${branchId}:${entry.account_id}`;
         const current = bankBalanceByBranchAccount.get(key) || {
-          branchId: entry.branchId,
-          accountId: entry.accountId,
+          branchId,
+          accountId: entry.account_id,
           balance: 0
         };
+        const debit = Number(entry.debit) || 0;
+        const credit = Number(entry.credit) || 0;
         current.balance += account.normalBalance === NormalBalance.DEBIT
-          ? entry.debit - entry.credit
-          : entry.credit - entry.debit;
+          ? debit - credit
+          : credit - debit;
         bankBalanceByBranchAccount.set(key, current);
       }
       const bankBalances: RecapExcelBankBalance[] = [...bankBalanceByBranchAccount.values()].map((row) => {
