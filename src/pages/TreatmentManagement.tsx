@@ -45,6 +45,7 @@ import { getOperationalDateString } from "../utils/dateUtils";
 import { getPatientMedicalRecordNumber } from "../utils/rmUtils";
 import { isActiveQueueStatus } from "../utils/bookingQueueGuards";
 import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
+import { isGipalInsertionService, isGipalPrintService } from "../utils/gipal";
 import {
   getVisitAssistantCandidates,
   resolveDefaultVisitAssistantId,
@@ -546,6 +547,30 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
     if (!patientApprovalConfirmed) {
       setError("Catat persetujuan pasien atas rencana tindakan dan estimasi biaya sebelum menyimpan.");
       return;
+    }
+    const visitBooking = bookings.find((booking) => booking.id === selectedVisit?.bookingId);
+    if (visitBooking?.gipalCaseId) {
+      const insertionPlan = selectedVisitPlannedTreatments.find((planned) =>
+        isGipalInsertionService(planned.serviceNameSnapshot)
+      );
+      if (!insertionPlan) {
+        setError("Booking kasus GIPAL tidak memuat rencana tindakan Insersi GIPAL. Hubungi Admin sebelum mencatat tindakan.");
+        return;
+      }
+      if (!selectedTreatmentServices.some((service) =>
+        service.id === insertionPlan.serviceId && isGipalInsertionService(service.name)
+      )) {
+        setError("Tindakan Insersi GIPAL dari booking kasus ini wajib dicatat agar tertaut ke invoice paket.");
+        return;
+      }
+      if (treatments.some((treatment) =>
+        treatment.visitId === selectedVisitId
+        && isGipalInsertionService(treatment.serviceNameSnapshot)
+        && treatment.status !== TreatmentJobStatus.DIBATALKAN
+      )) {
+        setError("Tindakan Insersi GIPAL untuk booking ini sudah dicatat. Buka tindakan yang ada, jangan membuat duplikat.");
+        return;
+      }
     }
     if (loadingPlannedTariffs || plannedTariffError) {
       setError("Tunggu pemuatan tarif cabang selesai dan pastikan tarif dapat dimuat sebelum menyimpan rencana.");
@@ -1452,6 +1477,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   );
   const selectedVisit = eligibleVisits.find((visit) => visit.id === selectedVisitId);
   const selectedVisitPlannedTreatments = selectedVisit ? getVisitPlannedTreatments(selectedVisit) : [];
+  const selectedVisitBooking = bookings.find((booking) => booking.id === selectedVisit?.bookingId);
   const treatmentVisitDate = getOperationalDateString(selectedVisit?.visitDateTime);
   const scheduledDoctorsForVisit = selectedVisit
     ? getActiveDoctorsForSchedule(
@@ -1967,6 +1993,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                 {filteredTreatmentGroups.map(({ visitId, treatments: visitTreatments }) => {
                   const firstTreatment = visitTreatments[0];
                   const visit = visits.find((item) => item.id === visitId);
+                  const visitBooking = bookings.find((booking) => booking.id === visit?.bookingId);
                   const pending = visitTreatments.filter((treatment) =>
                     treatment.status === TreatmentJobStatus.BELUM_DIMULAI
                   );
@@ -2030,6 +2057,11 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                 <span>Kunjungan: {formatActivityDateTime(visit?.visitDateTime)}</span>
                                 <span>{branches.find((branch) => isBranchMatch(branch.id, firstTreatment.branchId, branches))?.name || "Cabang"}</span>
                                 <span>{firstTreatment.doctorNameSnapshot}</span>
+                                {visitBooking?.gipalCaseId && (
+                                  <span className="rounded-full bg-violet-100 px-2 py-0.5 font-semibold text-violet-800">
+                                    Kasus GIPAL · Insersi
+                                  </span>
+                                )}
                                 <span>{completedCount} selesai{waitingLabCount ? ` · ${waitingLabCount} menunggu lab` : ""}{cancelledCount ? ` · ${cancelledCount} batal` : ""}</span>
                               </div>
                               <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
@@ -2130,6 +2162,16 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                 <div className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="font-semibold text-slate-900">{treatment.serviceNameSnapshot}</span>
+                                    {isGipalPrintService(treatment.serviceNameSnapshot) && (
+                                      <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[9px] font-bold text-violet-800">
+                                        GIPAL · TAHAP CETAK
+                                      </span>
+                                    )}
+                                    {isGipalInsertionService(treatment.serviceNameSnapshot) && (
+                                      <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[9px] font-bold text-violet-800">
+                                        GIPAL · TAHAP INSERSI
+                                      </span>
+                                    )}
                                     {getStatusBadge(treatment.status)}
                                     {typeof treatment.priceSnapshot === "number" && (
                                       <span className="text-[10px] font-medium text-slate-500">
@@ -2553,6 +2595,18 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                       {selectedVisit.complaint && (
                         <p className="mt-2 border-t border-amber-100 pt-2 text-[11px] leading-relaxed text-slate-600">
                           Keluhan: {selectedVisit.complaint}
+                        </p>
+                      )}
+                      {selectedVisitBooking?.gipalCaseId && (
+                        <p className="mt-2 rounded-lg border border-violet-200 bg-violet-50 p-2 text-[11px] leading-relaxed text-violet-900">
+                          Booking Insersi GIPAL untuk kasus {selectedVisitBooking.gipalCaseId}. Catat tindakan Insersi yang direncanakan agar otomatis tertaut ke invoice paket; jangan buat invoice tindakan kedua.
+                        </p>
+                      )}
+                      {!selectedVisitBooking?.gipalCaseId && selectedTreatmentServices.some((service) =>
+                        isGipalPrintService(service.name)
+                      ) && (
+                        <p className="mt-2 rounded-lg border border-violet-200 bg-violet-50 p-2 text-[11px] leading-relaxed text-violet-900">
+                          Cetak GIPAL adalah tahap pertama. Setelah cetakan dikirim ke lab, tandai tindakan Menunggu Lab. Invoice paket akan mencakup harga Cetak dan Insersi; jaspel dokter menunggu kedua tahap selesai.
                         </p>
                       )}
                     </div>

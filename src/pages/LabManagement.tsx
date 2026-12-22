@@ -19,6 +19,7 @@ import {
   AccountType,
   Invoice,
   InvoiceStatus,
+  GipalCase,
   LabOrder,
   LabOrderPayment,
   LabOrderStatus,
@@ -27,6 +28,8 @@ import {
   UserRole
 } from "../types/domain";
 import { getLabPatientDisplayName } from "../utils/labPatientDisplayName";
+import { isGipalInsertionService } from "../utils/gipal";
+import { useRouter } from "../components/Router";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const rupiah = (amount: number) => `Rp ${Math.max(0, amount).toLocaleString("id-ID")}`;
@@ -46,6 +49,7 @@ const nextStatus: Partial<Record<LabOrderStatus, LabOrderStatus>> = {
 };
 
 export const LabManagement: React.FC = () => {
+  const { navigate } = useRouter();
   const {
     currentUser,
     selectedBranchId,
@@ -71,6 +75,7 @@ export const LabManagement: React.FC = () => {
     : null;
   const branchFilter = branchAdminBranchId || selectedBranchId;
   const [orders, setOrders] = useState<LabOrder[]>([]);
+  const [gipalCases, setGipalCases] = useState<GipalCase[]>([]);
   const [labInvoices, setLabInvoices] = useState<Invoice[]>([]);
   const [payments, setPayments] = useState<LabOrderPayment[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -78,6 +83,8 @@ export const LabManagement: React.FC = () => {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [gipalCaseToLink, setGipalCaseToLink] = useState<GipalCase | null>(null);
+  const [gipalInsertionTreatmentId, setGipalInsertionTreatmentId] = useState("");
 
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
   const [selectedTreatmentId, setSelectedTreatmentId] = useState("");
@@ -121,11 +128,13 @@ export const LabManagement: React.FC = () => {
     try {
       const loadedOrders = await repos.lab.getLabOrders(branchFilter);
       const loadedPayments = await repos.lab.getLabOrderPayments(loadedOrders.map((order) => order.id));
+      const loadedGipalCases = await repos.lab.getGipalCases(branchFilter);
       const branchIds = [...new Set(loadedOrders.map((order) => order.branchId))];
       const invoiceGroups = await Promise.all(branchIds.map((branchId) =>
         repos.invoice.getInvoicesByBranch(branchId, currentUser?.role, branchAdminBranchId)
       ));
       setOrders(loadedOrders);
+      setGipalCases(loadedGipalCases);
       setLabInvoices(invoiceGroups.flat());
       setPayments(loadedPayments);
     } catch (error) {
@@ -144,6 +153,25 @@ export const LabManagement: React.FC = () => {
     [treatmentJobs]
   );
   const serviceById = useMemo(() => new Map(services.map((service) => [service.id, service])), [services]);
+  const gipalInsertionCandidates = useMemo(() => {
+    if (!gipalCaseToLink) return [];
+    const printTreatment = treatmentJobs.find(
+      (treatment) => treatment.id === gipalCaseToLink.printTreatmentJobId
+    );
+    return treatmentJobs.filter((treatment) =>
+      treatment.patientId === gipalCaseToLink.patientId
+      && treatment.branchId === gipalCaseToLink.branchId
+      && treatment.id !== gipalCaseToLink.printTreatmentJobId
+      && treatment.visitId !== printTreatment?.visitId
+      && isGipalInsertionService(
+        treatment.serviceNameSnapshot || serviceById.get(treatment.serviceId)?.name || ""
+      )
+      && treatment.status !== "DIBATALKAN"
+      && !gipalCases.some((item) =>
+        item.insertionTreatmentJobId === treatment.id && item.id !== gipalCaseToLink.id
+      )
+    );
+  }, [gipalCaseToLink, treatmentJobs, serviceById, gipalCases]);
   const orderTreatmentIds = useMemo(
     () => new Set(orders.filter((order) => order.status !== "CANCELLED").map((order) => order.treatmentJobId)),
     [orders]
@@ -478,6 +506,47 @@ export const LabManagement: React.FC = () => {
     }
   };
 
+  const handleLinkGipalInsertion = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!gipalCaseToLink || !gipalInsertionTreatmentId) {
+      setActionError("Pilih tindakan Insersi GIPAL untuk dihubungkan.");
+      return;
+    }
+    setIsSubmitting(true);
+    setActionError(null);
+    try {
+      const linkedCase = await repos.lab.linkGipalInsertion(
+        gipalCaseToLink.id,
+        gipalInsertionTreatmentId
+      );
+      setGipalCases((current) => current.map((item) =>
+        item.id === linkedCase.id ? linkedCase : item
+      ));
+      setGipalCaseToLink(null);
+      setGipalInsertionTreatmentId("");
+      setSuccessMessage("Tindakan Insersi berhasil dihubungkan dengan invoice paket GIPAL.");
+      const insertion = treatmentById.get(linkedCase.insertionTreatmentJobId || "");
+      if (insertion?.status === "SELESAI" || insertion?.status === "DISERAHKAN") {
+        try {
+          const accruals = await compRepo.calculateAndAccrueForTreatment(insertion.id);
+          if (accruals.length > 0) {
+            setSuccessMessage(`Tindakan Insersi terhubung dan ${accruals.length} akrual kompensasi berhasil dihitung.`);
+          }
+        } catch (error) {
+          setActionError(
+            `Tindakan Insersi sudah terhubung, tetapi kompensasi belum berhasil dihitung: ${
+              error instanceof Error ? error.message : "kesalahan tidak diketahui"
+            }`
+          );
+        }
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Gagal menghubungkan tindakan Insersi GIPAL.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const openInvoiceForm = (order: LabOrder) => {
     setActionError(null);
     setInvoiceOrder(order);
@@ -748,6 +817,77 @@ export const LabManagement: React.FC = () => {
         </div>
       )}
 
+      {gipalCases.length > 0 && (
+        <section className="space-y-3 rounded-xl border border-violet-200 bg-violet-50/60 p-4">
+          <div>
+            <h2 className="text-sm font-bold text-violet-950">Kasus GIPAL</h2>
+            <p className="mt-1 text-[11px] text-violet-800">
+              Hubungkan tahap Insersi pada kunjungan berikutnya ke invoice paket yang sama.
+            </p>
+          </div>
+          <div className="space-y-2">
+            {gipalCases.map((gipalCase) => {
+              const printTreatment = treatmentById.get(gipalCase.printTreatmentJobId);
+              const insertionTreatment = gipalCase.insertionTreatmentJobId
+                ? treatmentById.get(gipalCase.insertionTreatmentJobId)
+                : null;
+              const invoice = labInvoices.find((item) => item.id === gipalCase.invoiceId);
+              const insertionBooking = bookings.find((item) =>
+                item.id === gipalCase.insertionBookingId
+              );
+              const printOrder = orders.find((order) =>
+                order.treatmentJobId === gipalCase.printTreatmentJobId
+              );
+              const labReady = printOrder?.status === "RECEIVED"
+                && Boolean(printOrder.invoiceReceivedAt);
+              const activeInsertionBooking = insertionBooking
+                && (insertionBooking.status === "PENDING" || insertionBooking.status === "CONFIRMED")
+                ? insertionBooking
+                : null;
+              return (
+                <div key={gipalCase.id} className="flex flex-col gap-2 rounded-lg border border-violet-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="text-xs">
+                    <p className="font-semibold text-slate-900">{getTreatmentPatientName(printTreatment)}</p>
+                    <p className="mt-1 text-slate-600">
+                      Cetak GIPAL · Invoice {invoice?.invoiceNumber || gipalCase.invoiceId}
+                      {invoice ? ` · ${invoice.status === InvoiceStatus.PAID ? "Lunas" : "Belum lunas"}` : ""}
+                    </p>
+                    <p className="mt-1 text-[10px] text-slate-500">
+                      {insertionTreatment
+                        ? `Insersi terhubung: ${insertionTreatment.serviceNameSnapshot}`
+                        : activeInsertionBooking
+                          ? `Sudah dijadwalkan: ${new Intl.DateTimeFormat("id-ID", {
+                            timeZone: "Asia/Jakarta",
+                            day: "2-digit",
+                            month: "short",
+                            year: "numeric",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            hourCycle: "h23"
+                          }).format(new Date(activeInsertionBooking.bookingDateTime))} WIB`
+                          : labReady
+                            ? "Hasil dan nota lab diterima · menunggu tanggal pasien"
+                            : "Menunggu hasil dan nota lab diterima"}
+                    </p>
+                  </div>
+                  {!gipalCase.insertionTreatmentJobId && !activeInsertionBooking && labReady && (
+                    <button
+                      type="button"
+                      onClick={() => navigate(
+                        `${currentUser?.role === UserRole.SUPER_ADMIN ? "/super-admin" : "/branch-admin"}/bookings?gipalCaseId=${encodeURIComponent(gipalCase.id)}`
+                      )}
+                      className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-[11px] font-semibold text-violet-800 hover:bg-violet-100"
+                    >
+                      Jadwalkan Insersi
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-sm font-bold text-slate-900">Daftar Order dan Tagihan</h2>
@@ -796,6 +936,10 @@ export const LabManagement: React.FC = () => {
                 currentUser?.role === UserRole.SUPER_ADMIN
                 && order.lateCorrectionReason
                 && !order.patientInvoicePriceAdjustedAt
+                && !gipalCases.some((gipalCase) =>
+                  gipalCase.printTreatmentJobId === order.treatmentJobId
+                  || gipalCase.insertionTreatmentJobId === order.treatmentJobId
+                )
                 && order.status !== "CANCELLED"
                 && (
                   order.lateCorrectionType === "PENDING_ORDER"
@@ -1244,6 +1388,47 @@ export const LabManagement: React.FC = () => {
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setPaymentOrder(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">Batal</button>
               <button disabled={isSubmitting || !bankAccounts.length || !expenseAccountId} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{isSubmitting ? "Memproses..." : "Catat & Bayar"}</button>
+            </div>
+          </form>
+        </div>
+      )}
+      {gipalCaseToLink && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form onSubmit={handleLinkGipalInsertion} className="w-full max-w-lg space-y-4 rounded-xl bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">Hubungkan Insersi GIPAL</h3>
+              <button type="button" onClick={() => setGipalCaseToLink(null)} className="text-slate-500">Tutup</button>
+            </div>
+            <p className="rounded-lg bg-violet-50 p-3 text-[11px] leading-5 text-violet-900">
+              Pilih tindakan Insersi untuk pasien yang sama. Nilai tahap ini sudah termasuk di invoice paket, sehingga tidak dibuatkan invoice kedua.
+            </p>
+            {gipalInsertionCandidates.length > 0 ? (
+              <label className="block text-xs font-semibold text-slate-700">
+                Tindakan Insersi
+                <select
+                  value={gipalInsertionTreatmentId}
+                  onChange={(event) => setGipalInsertionTreatmentId(event.target.value)}
+                  required
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal"
+                >
+                  <option value="">Pilih tindakan</option>
+                  {gipalInsertionCandidates.map((treatment) => (
+                    <option key={treatment.id} value={treatment.id}>
+                      {treatment.serviceNameSnapshot} · {treatment.visitId}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                Belum ada tindakan Insersi GIPAL untuk pasien ini. Buat tindakan pada kunjungan berikutnya, lalu pilih Hubungkan Insersi.
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setGipalCaseToLink(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">Batal</button>
+              <button disabled={isSubmitting || !gipalInsertionTreatmentId} className="rounded-lg bg-violet-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                {isSubmitting ? "Menghubungkan..." : "Hubungkan"}
+              </button>
             </div>
           </form>
         </div>

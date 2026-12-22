@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useApp } from "../context/AppContext";
 import { useRouter } from "../components/Router";
 import {
@@ -14,7 +14,8 @@ import {
   ClinicBranding,
   TreatmentJob,
   TreatmentJobStatus,
-  PatientProfile
+  PatientProfile,
+  GipalCase
 } from "../types/domain";
 import { DEFAULT_CLINIC_BRANDING } from "../data/mockData";
 import {
@@ -46,6 +47,11 @@ import {
 import { InvoiceDocumentModal } from "../components/documents/InvoiceDocumentModal";
 import { accrueCompensationForPaidInvoice } from "../services/paidInvoiceCompensation";
 import { getTreatmentInvoiceUnitPrice } from "../utils/treatmentPricing";
+import {
+  getGipalInsertionService,
+  isGipalInsertionService,
+  isGipalPrintService
+} from "../utils/gipal";
 
 import { OperationalHubTabs } from "../components/common/OperationalHubTabs";
 import { getInvoiceDoctorName } from "../utils/receiptUtils";
@@ -94,6 +100,7 @@ export const Invoices: React.FC = () => {
     branchRepo,
     treatmentRepo,
     configRepo,
+    repos,
     accountingRepo,
     accountingPostingService,
     refreshData
@@ -106,6 +113,8 @@ export const Invoices: React.FC = () => {
   const [branches, setBranches] = useState<any[]>([]);
   const [services, setServices] = useState<any[]>([]);
   const [treatments, setTreatments] = useState<TreatmentJob[]>([]);
+  const [gipalCases, setGipalCases] = useState<GipalCase[]>([]);
+  const [gipalCasesLoaded, setGipalCasesLoaded] = useState(false);
   const [branding, setBranding] = useState<ClinicBranding>(DEFAULT_CLINIC_BRANDING);
   const [supportingDataLoading, setSupportingDataLoading] = useState(true);
   const [invoicePageLoading, setInvoicePageLoading] = useState(true);
@@ -164,7 +173,14 @@ export const Invoices: React.FC = () => {
       : "branch-gebang"
   );
   const [formItems, setFormItems] = useState<
-    Array<{ serviceId: string; treatmentJobId?: string; descriptionSnapshot: string; unitPriceSnapshot: number; quantity: number }>
+    Array<{
+      serviceId: string;
+      treatmentJobId?: string;
+      descriptionSnapshot: string;
+      unitPriceSnapshot: number;
+      quantity: number;
+      gipalPrintTreatmentJobId?: string;
+    }>
   >([
     { serviceId: "service-scaling", descriptionSnapshot: "Scaling & Polishing", unitPriceSnapshot: 150000, quantity: 1 }
   ]);
@@ -194,10 +210,11 @@ export const Invoices: React.FC = () => {
         branchRepo.getBranches(),
         configRepo.getServices(),
         configRepo.getClinicBranding(),
-        treatmentRepo.listTreatments(currentUser?.role, currentUser?.branchId)
+        treatmentRepo.listTreatments(currentUser?.role, currentUser?.branchId),
+        repos.lab.getGipalCases(currentUser?.assignedBranchId || currentUser?.branchId)
       ]);
 
-      const [patRes, bRes, sRes, brandRes, trRes] = results;
+      const [patRes, bRes, sRes, brandRes, trRes, gipalRes] = results;
       const loadedPatients = patRes.status === "fulfilled" ? patRes.value : [];
       const loadedTreatments = trRes.status === "fulfilled" ? trRes.value : [];
       if (patRes.status === "fulfilled") setPatients(loadedPatients);
@@ -205,6 +222,13 @@ export const Invoices: React.FC = () => {
       if (sRes.status === "fulfilled") setServices(sRes.value);
       if (brandRes.status === "fulfilled" && brandRes.value) setBranding(brandRes.value);
       if (trRes.status === "fulfilled" && trRes.value) setTreatments(trRes.value);
+      if (gipalRes.status === "fulfilled") {
+        setGipalCases(gipalRes.value);
+        setGipalCasesLoaded(true);
+      } else {
+        setGipalCasesLoaded(false);
+        throw gipalRes.reason;
+      }
 
       const billableVisitIds = Array.from(new Set(loadedTreatments
         .filter(isInvoiceableTreatment)
@@ -469,12 +493,18 @@ export const Invoices: React.FC = () => {
       grouped.set(treatment.visitId, current);
       return grouped;
     }, new Map<string, TreatmentJob[]>()).entries()
-  ).filter(([visitId, visitTreatments]) =>
-    visitTreatments.length > 0
-    && visitTreatments.some(isInvoiceableTreatment)
-    && visitTreatments.every(isClosedTreatmentPlan)
-    && !activeInvoiceVisitIds.has(visitId)
-  );
+  ).flatMap(([visitId, visitTreatments]) => {
+    const billableTreatments = visitTreatments.filter(
+      (treatment) => !gipalInsertionTreatmentIds.has(treatment.id)
+    );
+    if (
+      billableTreatments.length === 0
+      || !billableTreatments.some(isInvoiceableTreatment)
+      || !billableTreatments.every(isClosedTreatmentPlan)
+      || activeInvoiceVisitIds.has(visitId)
+    ) return [];
+    return [[visitId, billableTreatments] as [string, TreatmentJob[]]];
+  });
   const currentMonthStart = `${getTodayDateString().slice(0, 7)}-01`;
   const previousMonthReadyVisits = allInvoiceReadyVisits.filter(([, visitTreatments]) =>
     visitTreatments.some((treatment) =>
@@ -496,8 +526,18 @@ export const Invoices: React.FC = () => {
     .filter(Boolean)
     .sort()
     .at(-1) || getTodayDateString();
+  const gipalInsertionTreatmentIds = useMemo(
+    () => new Set(gipalCases
+      .map((gipalCase) => gipalCase.insertionTreatmentJobId)
+      .filter((id): id is string => Boolean(id))),
+    [gipalCases]
+  );
 
   const handlePrepareTreatmentInvoice = (visitId: string, visitTreatments: TreatmentJob[]) => {
+    if (!gipalCasesLoaded) {
+      setTreatmentInvoiceError("Data kasus GIPAL belum berhasil dimuat. Muat ulang data sebelum menyiapkan invoice.");
+      return;
+    }
     const isReadyVisit = invoiceReadyVisits.some(([readyVisitId]) => readyVisitId === visitId);
     if (!isReadyVisit || visitTreatments.length === 0) {
       setTreatmentInvoiceError("Invoice hanya dapat dibuat setelah seluruh tindakan selesai, menunggu lab, atau dibatalkan.");
@@ -505,20 +545,51 @@ export const Invoices: React.FC = () => {
     }
 
     const invoiceableTreatments = visitTreatments.filter(isInvoiceableTreatment);
-    const items = invoiceableTreatments.map((treatment) => {
+    const items: Array<{
+      serviceId: string;
+      treatmentJobId?: string;
+      descriptionSnapshot: string;
+      unitPriceSnapshot: number;
+      quantity: number;
+      gipalPrintTreatmentJobId?: string;
+    } | null> = invoiceableTreatments.map((treatment) => {
       const service = services.find((item) => item.id === treatment.serviceId);
       if (!service) return null;
       return {
         serviceId: service.id,
         treatmentJobId: treatment.id,
         descriptionSnapshot: treatment.serviceNameSnapshot || service.name,
-        unitPriceSnapshot: getTreatmentInvoiceUnitPrice(treatment, service),
+        unitPriceSnapshot: isGipalPrintService(treatment.serviceNameSnapshot || service.name)
+          ? service.basePrice
+          : getTreatmentInvoiceUnitPrice(treatment, service),
         quantity: 1
       };
     });
     if (items.some((item) => item === null)) {
       setTreatmentInvoiceError("Invoice belum dapat disiapkan karena ada layanan tindakan yang tidak ditemukan di katalog. Periksa master layanan terlebih dahulu.");
       return;
+    }
+
+    const gipalPrintItems = invoiceableTreatments.filter((treatment) => {
+      const service = services.find((item) => item.id === treatment.serviceId);
+      return isGipalPrintService(treatment.serviceNameSnapshot || service?.name || "");
+    });
+    const invoiceItems = items.filter((item): item is NonNullable<typeof item> => item !== null);
+    if (gipalPrintItems.length > 0) {
+      const insertionService = getGipalInsertionService(services);
+      if (!insertionService) {
+        setTreatmentInvoiceError("Invoice paket GIPAL tidak dapat disiapkan karena layanan Insersi GIPAL belum tersedia di master layanan.");
+        return;
+      }
+      for (const treatment of gipalPrintItems) {
+        invoiceItems.push({
+          serviceId: insertionService.id,
+          descriptionSnapshot: insertionService.name,
+          unitPriceSnapshot: insertionService.basePrice,
+          quantity: 1,
+          gipalPrintTreatmentJobId: treatment.id
+        });
+      }
     }
 
     setTreatmentInvoiceError("");
@@ -530,7 +601,7 @@ export const Invoices: React.FC = () => {
       .filter(Boolean)
       .sort();
     setFormInvoiceDate(invoiceableDates.at(-1) || getTodayDateString());
-    setFormItems(items.filter((item): item is NonNullable<typeof item> => item !== null));
+    setFormItems(invoiceItems);
     setFormDiscount(0);
     setFormTax(0);
     setFormError("");
@@ -665,6 +736,32 @@ export const Invoices: React.FC = () => {
         currentUser?.role,
         currentUser?.branchId
       );
+      const createdItems = createdInv.items || [];
+
+      const postingWarnings: string[] = [];
+      const gipalPackages = formItems
+        .map((item, index) => ({ item, invoiceItem: createdItems[index] }))
+        .filter((entry) => Boolean(entry.item.gipalPrintTreatmentJobId));
+      for (const { item, invoiceItem } of gipalPackages) {
+        const printInvoiceItemId = createdItems.find(
+          (createdItem) => createdItem.treatmentJobId === item.gipalPrintTreatmentJobId
+        )?.id;
+        if (!item.gipalPrintTreatmentJobId || !invoiceItem?.id || !printInvoiceItemId) {
+          postingWarnings.push("Invoice berhasil dibuat, tetapi data item paket GIPAL tidak lengkap dan kasus belum terhubung.");
+          continue;
+        }
+        try {
+          await repos.lab.createGipalCase({
+            invoiceId: createdInv.id,
+            printTreatmentJobId: item.gipalPrintTreatmentJobId,
+            printInvoiceItemId,
+            insertionInvoiceItemId: invoiceItem.id
+          });
+        } catch (caseError) {
+          const message = caseError instanceof Error ? caseError.message : String(caseError);
+          postingWarnings.push(`Invoice berhasil dibuat, tetapi kasus GIPAL gagal didaftarkan: ${message}`);
+        }
+      }
 
       // Automatic Journal Posting
       try {
@@ -688,13 +785,14 @@ export const Invoices: React.FC = () => {
           currentUser?.branchId
         );
         if (accruedCount > 0) {
-          setPaymentPostingWarning(`${accruedCount} akrual kompensasi tindakan otomatis dicatat untuk invoice lunas.`);
+          postingWarnings.push(`${accruedCount} akrual kompensasi tindakan otomatis dicatat untuk invoice lunas.`);
         }
       } catch (accrualErr) {
         const message = accrualErr instanceof Error ? accrualErr.message : String(accrualErr);
-        setPaymentPostingWarning(`Invoice berhasil dibuat, tetapi kompensasi otomatis gagal dicatat: ${message}. Gunakan sinkronisasi kompensasi setelah masalah diperbaiki.`);
+        postingWarnings.push(`Invoice berhasil dibuat, tetapi kompensasi otomatis gagal dicatat: ${message}. Gunakan sinkronisasi kompensasi setelah masalah diperbaiki.`);
       }
 
+      setPaymentPostingWarning(postingWarnings.join(" "));
       setShowCreateModal(false);
       setFormVisitId("");
       await refreshInvoiceData();
@@ -1403,6 +1501,12 @@ export const Invoices: React.FC = () => {
                     Rincian Tindakan & Layanan
                   </label>
                 </div>
+
+                {formItems.some((item) => item.gipalPrintTreatmentJobId) && (
+                  <p className="mb-2 rounded-lg border border-violet-200 bg-violet-50 p-2.5 text-[11px] leading-5 text-violet-900">
+                    Paket GIPAL ditagihkan satu kali: total harga Cetak GIPAL dan Insersi GIPAL dari master layanan. Tindakan Insersi ditautkan kemudian dari menu Laboratorium; jaspel Dokter menunggu Insersi selesai.
+                  </p>
+                )}
 
                 <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                   {formItems.map((item, idx) => (

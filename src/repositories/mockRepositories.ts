@@ -78,6 +78,7 @@ import {
   LiveQueueSnapshot,
   TreatmentJob,
   LabOrder,
+  GipalCase,
   LabOrderPayment,
   TreatmentActivity,
   TreatmentActivityType,
@@ -2683,6 +2684,7 @@ export class MockBookingRepository implements BookingRepository {
       branchId: bookingData.branchId,
       doctorId: bookingData.doctorId,
       serviceId: bookingData.serviceId,
+      gipalCaseId: bookingData.gipalCaseId || null,
       bookingDateTime: bookingData.bookingDateTime,
       timeSlot: bookingData.timeSlot || bookingData.bookingDateTime.split("T")[1]?.substring(0, 5),
       notes: bookingData.notes || bookingData.complaint || "",
@@ -10530,6 +10532,8 @@ export class MockBackupRepository implements BackupRepository {
 }
 
 export class MockLabRepository implements LabRepository {
+  private gipalCases: GipalCase[] = [];
+
   private correctMockInvoicePrice(
     order: LabOrder,
     newTreatmentPrice: number,
@@ -10664,6 +10668,72 @@ export class MockLabRepository implements LabRepository {
     return db.labOrders
       .filter((order) => !branchId || order.branchId === branchId)
       .map((order) => ({ ...order }));
+  }
+
+  async getGipalCases(branchId?: string | null): Promise<GipalCase[]> {
+    return this.gipalCases
+      .filter((gipalCase) => !branchId || gipalCase.branchId === branchId)
+      .map((gipalCase) => ({ ...gipalCase }));
+  }
+
+  async createGipalCase(data: {
+    invoiceId: string;
+    printTreatmentJobId: string;
+    printInvoiceItemId: string;
+    insertionInvoiceItemId: string;
+  }): Promise<GipalCase> {
+    const printTreatment = db.treatmentJobs.find((treatment) => treatment.id === data.printTreatmentJobId);
+    const invoice = db.invoices.find((item) => item.id === data.invoiceId);
+    const printItem = db.invoiceItems.find((item) => item.id === data.printInvoiceItemId && item.invoiceId === data.invoiceId);
+    const insertionItem = db.invoiceItems.find((item) => item.id === data.insertionInvoiceItemId && item.invoiceId === data.invoiceId);
+    if (!printTreatment || !invoice || !printItem || !insertionItem) {
+      throw new Error("Invoice atau item tindakan GIPAL tidak ditemukan.");
+    }
+    if (printItem.treatmentJobId !== data.printTreatmentJobId || insertionItem.treatmentJobId) {
+      throw new Error("Item invoice tidak sesuai dengan tahap Cetak dan Insersi GIPAL.");
+    }
+    const now = AppClock.nowISO();
+    const gipalCase: GipalCase = {
+      id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `gipal-case-${Date.now()}`,
+      patientId: invoice.patientId,
+      branchId: invoice.branchId,
+      invoiceId: invoice.id,
+      printTreatmentJobId: data.printTreatmentJobId,
+      printInvoiceItemId: data.printInvoiceItemId,
+      insertionInvoiceItemId: data.insertionInvoiceItemId,
+      insertionBookingId: null,
+      insertionTreatmentJobId: null,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.gipalCases.push(gipalCase);
+    return { ...gipalCase };
+  }
+
+  async linkGipalInsertion(caseId: string, treatmentJobId: string): Promise<GipalCase> {
+    const gipalCase = this.gipalCases.find((item) => item.id === caseId);
+    const treatment = db.treatmentJobs.find((item) => item.id === treatmentJobId);
+    const invoiceItem = gipalCase && db.invoiceItems.find((item) =>
+      item.id === gipalCase.insertionInvoiceItemId && item.invoiceId === gipalCase.invoiceId
+    );
+    if (!gipalCase || !treatment || !invoiceItem) {
+      throw new Error("Kasus GIPAL atau tindakan Insersi tidak ditemukan.");
+    }
+    if (treatment.patientId !== gipalCase.patientId || treatment.branchId !== gipalCase.branchId) {
+      throw new Error("Tindakan Insersi harus milik pasien dan cabang yang sama.");
+    }
+    if (gipalCase.insertionTreatmentJobId && gipalCase.insertionTreatmentJobId !== treatmentJobId) {
+      throw new Error("Kasus GIPAL ini sudah memiliki tindakan Insersi.");
+    }
+    if (invoiceItem.treatmentJobId && invoiceItem.treatmentJobId !== treatmentJobId) {
+      throw new Error("Item paket Insersi sudah ditautkan ke tindakan lain.");
+    }
+    invoiceItem.treatmentJobId = treatmentJobId;
+    gipalCase.insertionTreatmentJobId = treatmentJobId;
+    gipalCase.updatedAt = AppClock.nowISO();
+    return { ...gipalCase };
   }
 
   async getLabOrderPayments(orderIds?: string[]): Promise<LabOrderPayment[]> {

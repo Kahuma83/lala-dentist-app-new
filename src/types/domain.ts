@@ -585,6 +585,7 @@ export interface Booking {
   patientId: string;
   branchId: string;
   serviceId?: string;
+  gipalCaseId?: string | null;
   plannedTreatments?: PlannedTreatment[];
   doctorId: string;
   externalDoctorId?: string | null;
@@ -776,6 +777,20 @@ export interface LabOrder {
   patientInvoicePriceAdjustedAt?: string | null;
   patientInvoiceNewTreatmentPrice?: number | null;
   patientInvoicePriceAdjustedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GipalCase {
+  id: string;
+  patientId: string;
+  branchId: string;
+  invoiceId: string;
+  printTreatmentJobId: string;
+  printInvoiceItemId: string;
+  insertionInvoiceItemId: string;
+  insertionBookingId: string | null;
+  insertionTreatmentJobId: string | null;
   createdAt: string;
   updatedAt: string;
 }
