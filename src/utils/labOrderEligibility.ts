@@ -51,8 +51,10 @@ export function isLateLabOrderCorrectionCandidate(
 
 export function isLabOrderResolved(
   order: Pick<LabOrder, "status" | "invoiceReceivedAt">,
-  treatmentStatus?: TreatmentJob["status"] | null
+  treatmentStatus?: TreatmentJob["status"] | null,
+  patientInvoiceOutstanding = 0
 ): boolean {
+  if (patientInvoiceOutstanding > 0) return false;
   if (order.status === "CANCELLED") return true;
   if (order.status !== "RECEIVED" || !order.invoiceReceivedAt) return false;
 

@@ -110,7 +110,7 @@ describe("isLabOrderResolved", () => {
     }, TreatmentJobStatus.DISERAHKAN)).toBe(true);
   });
 
-  it("keeps orders active while the lab invoice or clinical treatment is still pending", () => {
+  it("keeps orders active while the lab invoice, patient invoice, or clinical treatment is still pending", () => {
     expect(isLabOrderResolved({
       status: "RECEIVED",
       invoiceReceivedAt: null
@@ -120,15 +120,23 @@ describe("isLabOrderResolved", () => {
       invoiceReceivedAt: "2026-12-22T02:00:00.000Z"
     }, TreatmentJobStatus.MENUNGGU_LAB)).toBe(false);
     expect(isLabOrderResolved({
+      status: "RECEIVED",
+      invoiceReceivedAt: "2026-12-22T02:00:00.000Z"
+    }, TreatmentJobStatus.SELESAI, 500000)).toBe(false);
+    expect(isLabOrderResolved({
       status: "IN_PROGRESS",
       invoiceReceivedAt: null
     }, TreatmentJobStatus.SELESAI)).toBe(false);
   });
 
-  it("places cancelled orders in history", () => {
+  it("archives cancelled orders only when no patient balance remains", () => {
     expect(isLabOrderResolved({
       status: "CANCELLED",
       invoiceReceivedAt: null
     })).toBe(true);
+    expect(isLabOrderResolved({
+      status: "CANCELLED",
+      invoiceReceivedAt: null
+    }, TreatmentJobStatus.DIBATALKAN, 100000)).toBe(false);
   });
 });
