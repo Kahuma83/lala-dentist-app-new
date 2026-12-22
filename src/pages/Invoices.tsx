@@ -48,6 +48,7 @@ import { InvoiceDocumentModal } from "../components/documents/InvoiceDocumentMod
 import { accrueCompensationForPaidInvoice } from "../services/paidInvoiceCompensation";
 import { getTreatmentInvoiceUnitPrice } from "../utils/treatmentPricing";
 import {
+  getGipalPackageInvoicePrices,
   getGipalInsertionService,
   isGipalInsertionService,
   isGipalPrintService
@@ -545,47 +546,81 @@ export const Invoices: React.FC = () => {
     }
 
     const invoiceableTreatments = visitTreatments.filter(isInvoiceableTreatment);
-    const items: Array<{
+    const gipalPrintItems = invoiceableTreatments.filter((treatment) => {
+      const service = services.find((item) => item.id === treatment.serviceId);
+      return isGipalPrintService(treatment.serviceNameSnapshot || service?.name || "");
+    });
+    const insertionService = gipalPrintItems.length > 0
+      ? getGipalInsertionService(services)
+      : undefined;
+    if (gipalPrintItems.length > 0 && !insertionService) {
+      setTreatmentInvoiceError("Invoice paket GIPAL tidak dapat disiapkan karena layanan Insersi GIPAL belum tersedia di master layanan.");
+      return;
+    }
+
+    const invoiceItems: Array<{
       serviceId: string;
       treatmentJobId?: string;
       descriptionSnapshot: string;
       unitPriceSnapshot: number;
       quantity: number;
       gipalPrintTreatmentJobId?: string;
-    } | null> = invoiceableTreatments.map((treatment) => {
+    }> = [];
+    const gipalPackagePricesByTreatment = new Map<
+      string,
+      ReturnType<typeof getGipalPackageInvoicePrices>
+    >();
+    for (const treatment of invoiceableTreatments) {
       const service = services.find((item) => item.id === treatment.serviceId);
-      if (!service) return null;
-      return {
+      if (!service) {
+        setTreatmentInvoiceError("Invoice belum dapat disiapkan karena ada layanan tindakan yang tidak ditemukan di katalog. Periksa master layanan terlebih dahulu.");
+        return;
+      }
+
+      const serviceName = treatment.serviceNameSnapshot || service.name;
+      let unitPriceSnapshot = getTreatmentInvoiceUnitPrice(treatment, service);
+      if (isGipalPrintService(serviceName)) {
+        if (!insertionService) {
+          setTreatmentInvoiceError("Invoice paket GIPAL tidak dapat disiapkan karena layanan Insersi GIPAL belum tersedia di master layanan.");
+          return;
+        }
+        const packagePrices = getGipalPackageInvoicePrices(
+          treatment.priceSnapshot,
+          service.basePrice,
+          insertionService.basePrice
+        );
+        gipalPackagePricesByTreatment.set(treatment.id, packagePrices);
+        if (packagePrices.printPrice <= 0) {
+          setTreatmentInvoiceError("Harga final paket GIPAL pada tindakan Cetak harus lebih besar dari Rp0.");
+          return;
+        }
+        unitPriceSnapshot = packagePrices.printPrice;
+      }
+
+      invoiceItems.push({
         serviceId: service.id,
         treatmentJobId: treatment.id,
-        descriptionSnapshot: treatment.serviceNameSnapshot || service.name,
-        unitPriceSnapshot: isGipalPrintService(treatment.serviceNameSnapshot || service.name)
-          ? service.basePrice
-          : getTreatmentInvoiceUnitPrice(treatment, service),
+        descriptionSnapshot: serviceName,
+        unitPriceSnapshot,
         quantity: 1
-      };
-    });
-    if (items.some((item) => item === null)) {
-      setTreatmentInvoiceError("Invoice belum dapat disiapkan karena ada layanan tindakan yang tidak ditemukan di katalog. Periksa master layanan terlebih dahulu.");
-      return;
+      });
     }
 
-    const gipalPrintItems = invoiceableTreatments.filter((treatment) => {
-      const service = services.find((item) => item.id === treatment.serviceId);
-      return isGipalPrintService(treatment.serviceNameSnapshot || service?.name || "");
-    });
-    const invoiceItems = items.filter((item): item is NonNullable<typeof item> => item !== null);
     if (gipalPrintItems.length > 0) {
-      const insertionService = getGipalInsertionService(services);
       if (!insertionService) {
         setTreatmentInvoiceError("Invoice paket GIPAL tidak dapat disiapkan karena layanan Insersi GIPAL belum tersedia di master layanan.");
         return;
       }
       for (const treatment of gipalPrintItems) {
+        const packagePrices = gipalPackagePricesByTreatment.get(treatment.id);
+        if (!packagePrices) {
+          setTreatmentInvoiceError("Harga paket GIPAL tidak berhasil disiapkan. Muat ulang data sebelum membuat invoice.");
+          return;
+        }
         invoiceItems.push({
           serviceId: insertionService.id,
-          descriptionSnapshot: insertionService.name,
-          unitPriceSnapshot: insertionService.basePrice,
+          descriptionSnapshot: `${insertionService.name} (termasuk paket)`,
+          unitPriceSnapshot: packagePrices.insertionPrice,
           quantity: 1,
           gipalPrintTreatmentJobId: treatment.id
         });
@@ -1504,7 +1539,7 @@ export const Invoices: React.FC = () => {
 
                 {formItems.some((item) => item.gipalPrintTreatmentJobId) && (
                   <p className="mb-2 rounded-lg border border-violet-200 bg-violet-50 p-2.5 text-[11px] leading-5 text-violet-900">
-                    Paket GIPAL ditagihkan satu kali: total harga Cetak GIPAL dan Insersi GIPAL dari master layanan. Tindakan Insersi ditautkan kemudian dari menu Laboratorium; jaspel Dokter menunggu Insersi selesai.
+                    Harga paket mengikuti harga final dokter saat Cetak GIPAL. DP dapat dibayar saat Cetak dan sisanya dilunasi saat Insersi melalui invoice yang sama; jangan buat invoice baru. Insersi tidak ditagih ulang. Jaspel dokter Cetak dihitung satu kali setelah kedua tahap selesai dan nota lab tersedia.
                   </p>
                 )}
 

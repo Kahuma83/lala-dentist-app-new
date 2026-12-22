@@ -249,7 +249,8 @@ import { calculateQueueEstimates } from "../utils/queueScheduleUtils";
 import {
   canAccrueGipalDoctorCompensation,
   isGipalInsertionService,
-  isGipalPrintService
+  isGipalPrintService,
+  shouldAccrueDoctorCompensationForTreatment
 } from "../utils/gipal";
 import {
   MOCK_BRANCHES,
@@ -8894,6 +8895,10 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     if (rulesError) throw new Error(`Gagal memuat aturan kompensasi tindakan: ${rulesError.message}`);
 
     const treatmentDate = (job.completed_at || invoice.updated_at || AppClock.nowISO()).slice(0, 10);
+    const shouldAccrueDoctor = shouldAccrueDoctorCompensationForTreatment(
+      isGipalCase,
+      job.service_name_snapshot || ""
+    );
     const applicableRules = selectMostSpecificTreatmentRules((ruleRows || [])
       .map((row: any) => this.mapCompensationRuleFromDb(row))
       .filter((rule) =>
@@ -8922,6 +8927,7 @@ export class SupabaseCompensationRepository implements CompensationRepository {
       const key = `${staffId}:${rule.id}`;
       if (existingKeys.has(key)) return [];
       const isDoctorRule = Boolean(doctorStaffId && staffId === doctorStaffId);
+      if (isDoctorRule && !shouldAccrueDoctor) return [];
       if (isDoctorRule && requiresLab && doctorShareBaseAmount === null) return [];
       const ruleBaseAmount = isDoctorRule && requiresLab
         ? (doctorShareBaseAmount ?? 0)

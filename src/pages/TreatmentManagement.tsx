@@ -2622,7 +2622,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                         isGipalPrintService(service.name)
                       ) && (
                         <p className="mt-2 rounded-lg border border-violet-200 bg-violet-50 p-2 text-[11px] leading-relaxed text-violet-900">
-                          Cetak GIPAL adalah tahap pertama. Setelah cetakan dikirim ke lab, tandai tindakan Menunggu Lab. Invoice paket akan mencakup harga Cetak dan Insersi; jaspel dokter menunggu kedua tahap selesai.
+                          Cetak GIPAL adalah tahap pertama. Setelah cetakan dikirim ke lab, tandai tindakan Menunggu Lab. Harga final dokter saat Cetak menjadi total paket; DP dibayar saat Cetak, lalu sisanya dilunasi saat Insersi pada invoice yang sama. Jangan buat invoice tindakan kedua.
                         </p>
                       )}
                     </div>
