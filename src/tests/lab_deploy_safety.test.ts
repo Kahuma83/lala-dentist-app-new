@@ -91,6 +91,57 @@ describe("Lab deployment safety", () => {
     expect(storedTreatment.priceSnapshot).toBe(600000);
   });
 
+  it("requires Cetak GIPAL to go through the lab before doctor completion", async () => {
+    const visit = await new MockVisitRepository().createVisit({
+      patientId: "patient-1",
+      branchId: "branch-gebang",
+      visitType: VisitType.WALK_IN,
+      bookingId: null,
+      doctorId: "doc-syafira"
+    });
+    const treatmentRepo = new MockTreatmentRepository();
+    const treatment = await treatmentRepo.createTreatmentJob({
+      visitId: visit.id,
+      serviceId: "service-scaling",
+      doctorId: "doc-syafira"
+    }, UserRole.DOCTOR, visit.branchId, "doc-syafira");
+    const db = MockDatabase.getInstance();
+    const storedTreatment = db.treatmentJobs.find((item) => item.id === treatment.id)!;
+    storedTreatment.serviceNameSnapshot = "CETAK GIPAL";
+    storedTreatment.status = TreatmentJobStatus.DALAM_PROSES;
+    storedTreatment.startedAt = AppClock.nowISO();
+
+    await expect(treatmentRepo.completeTreatmentJob(
+      treatment.id,
+      UserRole.DOCTOR,
+      visit.branchId,
+      "doc-syafira"
+    )).rejects.toThrow("Cetak GIPAL wajib menunggu hasil laboratorium");
+    expect(storedTreatment.status).toBe(TreatmentJobStatus.DALAM_PROSES);
+
+    const now = AppClock.nowISO();
+    storedTreatment.status = TreatmentJobStatus.MENUNGGU_LAB;
+    db.labOrders.push({
+      id: "gipal-print-lab-order",
+      treatmentJobId: treatment.id,
+      branchId: visit.branchId,
+      labName: "Laboratorium Gigi",
+      status: "RECEIVED",
+      invoiceReceivedAt: now,
+      invoiceAmount: 100000,
+      createdAt: now,
+      updatedAt: now
+    });
+
+    const completed = await treatmentRepo.completeTreatmentJob(
+      treatment.id,
+      UserRole.DOCTOR,
+      visit.branchId,
+      "doc-syafira"
+    );
+    expect(completed.status).toBe(TreatmentJobStatus.SELESAI);
+  });
+
   it("allows completion at the price already billed to the patient", async () => {
     const visit = await new MockVisitRepository().createVisit({
       patientId: "patient-1",

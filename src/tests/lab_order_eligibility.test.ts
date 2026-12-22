@@ -19,6 +19,13 @@ describe("isLabOrderCandidateService", () => {
     })).toBe(true);
   });
 
+  it("always requires lab for Cetak GIPAL even when its service category is generic", () => {
+    expect(isLabOrderCandidateService({
+      name: "CETAK GIPAL",
+      category: "TREATMENT"
+    })).toBe(true);
+  });
+
   it("keeps unrelated services out of the lab order picker unless explicitly flagged", () => {
     expect(isLabOrderCandidateService({
       name: "Scaling Gigi",

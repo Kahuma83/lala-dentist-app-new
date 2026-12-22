@@ -58,6 +58,7 @@ import {
 } from "../utils/branchRMSettings";
 import { calculatePayrollTax } from "../utils/payrollTax";
 import { getDoctorShareBaseAmount } from "../utils/labCompensation";
+import { isGipalPrintService } from "../utils/gipal";
 import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
 import { isStaffOnInternshipAssignment } from "../utils/staffInternshipEligibility";
 import {
@@ -4718,6 +4719,14 @@ export class MockTreatmentRepository implements TreatmentRepository {
       userBranchId !== job.branchId
     ) {
       throw new Error("Asisten tidak memiliki izin tindakan di cabang ini");
+    }
+
+    if (
+      currentUserRole === UserRole.DOCTOR
+      && job.status === TreatmentJobStatus.DALAM_PROSES
+      && isGipalPrintService(job.serviceNameSnapshot)
+    ) {
+      throw new Error("Cetak GIPAL wajib menunggu hasil laboratorium sebelum dapat diselesaikan.");
     }
 
     const waitingLabOrder = job.status === TreatmentJobStatus.MENUNGGU_LAB

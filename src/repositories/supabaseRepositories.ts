@@ -5228,7 +5228,7 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
     completionData?: { finalPriceSnapshot: number; patientApprovalConfirmed: boolean }
   ): Promise<TreatmentJob> {
     ensureSupabaseConnected();
-    if ((currentUserRole && currentUserRole !== UserRole.DOCTOR) || completionData) {
+    if (currentUserRole || completionData) {
       if (currentUserRole && currentUserRole !== UserRole.DOCTOR
         && currentUserRole !== UserRole.DOCTOR_ASSISTANT
         && currentUserRole !== UserRole.SUPER_ADMIN) {
@@ -5236,11 +5236,18 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
       }
       const { data: treatment, error: treatmentError } = await supabase
         .from("treatment_jobs")
-        .select("external_doctor_id,status")
+        .select("external_doctor_id,status,service_name_snapshot")
         .eq("id", id)
         .single();
       if (treatmentError || !treatment) {
         throw new Error(`Gagal memeriksa penugasan dokter tindakan: ${treatmentError?.message || id}`);
+      }
+      if (
+        currentUserRole === UserRole.DOCTOR
+        && treatment.status === TreatmentJobStatus.DALAM_PROSES
+        && isGipalPrintService(treatment.service_name_snapshot || "")
+      ) {
+        throw new Error("Cetak GIPAL wajib menunggu hasil laboratorium sebelum dapat diselesaikan.");
       }
       if (completionData && treatment.status === TreatmentJobStatus.MENUNGGU_LAB) {
         throw new Error("Harga final sudah disepakati sebelum Menunggu Lab dan tidak dapat diubah saat penyelesaian.");
