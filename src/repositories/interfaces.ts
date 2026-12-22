@@ -13,6 +13,7 @@ import {
   LiveQueueSnapshot,
   TreatmentJob,
   LabOrder,
+  GipalCase,
   LabOrderPayment,
   TreatmentActivity,
   TreatmentActivityType,
@@ -827,6 +828,14 @@ export interface TreatmentRepository {
 
 export interface LabRepository {
   getLabOrders(branchId?: string | null): Promise<LabOrder[]>;
+  getGipalCases(branchId?: string | null): Promise<GipalCase[]>;
+  createGipalCase(data: {
+    invoiceId: string;
+    printTreatmentJobId: string;
+    printInvoiceItemId: string;
+    insertionInvoiceItemId: string;
+  }): Promise<GipalCase>;
+  linkGipalInsertion(caseId: string, treatmentJobId: string): Promise<GipalCase>;
   getLabOrderPayments(orderIds?: string[]): Promise<LabOrderPayment[]>;
   createLabOrder(data: {
     treatmentJobId: string;

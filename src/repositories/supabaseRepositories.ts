@@ -68,6 +68,7 @@ import {
   LiveQueueSnapshot,
   TreatmentJob,
   LabOrder,
+  GipalCase,
   LabOrderPayment,
   TreatmentJobStatus,
   TreatmentActivity,
@@ -245,6 +246,11 @@ import { allocateInvoiceNetToLines } from "../utils/invoiceLineAllocation";
 import { getPlannedTreatmentDurationMinutes } from "../utils/plannedTreatmentUtils";
 import { hasActiveQueueForPatientOnDate } from "../utils/bookingQueueGuards";
 import { calculateQueueEstimates } from "../utils/queueScheduleUtils";
+import {
+  canAccrueGipalDoctorCompensation,
+  isGipalInsertionService,
+  isGipalPrintService
+} from "../utils/gipal";
 import {
   MOCK_BRANCHES,
   MOCK_PATIENTS,
@@ -3394,6 +3400,7 @@ export class SupabaseBookingRepository implements BookingRepository {
       doctorId: row.doctor_id,
       externalDoctorId: row.external_doctor_id ?? null,
       serviceId: row.service_id ?? undefined,
+      gipalCaseId: row.gipal_case_id ?? null,
       plannedTreatments: Array.isArray(row.planned_treatments) ? row.planned_treatments : [],
       bookingDateTime: row.booking_date_time,
       timeSlot: canonicalTimeSlot !== "--:--" ? canonicalTimeSlot : row.time_slot ?? undefined,
@@ -3774,6 +3781,7 @@ export class SupabaseBookingRepository implements BookingRepository {
       doctorId: bookingData.doctorId,
       externalDoctorId: bookingData.externalDoctorId ?? null,
       serviceId: bookingData.serviceId,
+      gipalCaseId: bookingData.gipalCaseId || null,
       bookingDateTime: canonicalBookingDateTime,
       timeSlot,
       complaint: bookingData.complaint || bookingData.notes || "",
@@ -3801,6 +3809,7 @@ export class SupabaseBookingRepository implements BookingRepository {
         branch_id: bookingData.branchId,
         booking_date_time: canonicalBookingDateTime,
         time_slot: timeSlot,
+        ...(bookingData.gipalCaseId ? { gipal_case_id: bookingData.gipalCaseId } : {}),
         complaint: bookingData.complaint || bookingData.notes || null,
         notes: bookingData.notes || bookingData.complaint || null,
         patient_name_snapshot: bookingData.patientNameSnapshot || null,
@@ -5852,16 +5861,38 @@ export class SupabaseInvoiceRepository implements InvoiceRepository {
       && isValidUUID(data.visitId)) {
       const { data: visitTreatments, error: treatmentError } = await supabase
         .from("treatment_jobs")
-        .select("id,status,completed_at,handed_over_at,updated_at,created_at")
+        .select("id,status,completed_at,handed_over_at,updated_at,created_at,service_name_snapshot")
         .eq("visit_id", data.visitId);
       if (treatmentError) {
         throw new Error(`Gagal memeriksa status rencana tindakan sebelum invoice: ${treatmentError.message}`);
       }
 
+      const gipalInsertionIds = (visitTreatments || [])
+        .filter((treatment: any) => isGipalInsertionService(treatment.service_name_snapshot || ""))
+        .map((treatment: any) => treatment.id);
+      let linkedGipalInsertionIds = new Set<string>();
+      if (gipalInsertionIds.length > 0) {
+        const { data: linkedGipalCases, error: gipalCaseError } = await supabase
+          .from("gipal_cases")
+          .select("insertion_treatment_job_id")
+          .in("insertion_treatment_job_id", gipalInsertionIds);
+        if (gipalCaseError) {
+          throw new Error(`Gagal memeriksa tautan kasus GIPAL sebelum membuat invoice: ${gipalCaseError.message}`);
+        }
+        linkedGipalInsertionIds = new Set(
+          (linkedGipalCases || [])
+            .map((gipalCase: any) => gipalCase.insertion_treatment_job_id)
+            .filter(Boolean)
+        );
+      }
+
       const invoiceableTreatments = (visitTreatments || []).filter((treatment: any) =>
+        !linkedGipalInsertionIds.has(treatment.id)
+        && (
         treatment.status === TreatmentJobStatus.SELESAI
         || treatment.status === TreatmentJobStatus.DISERAHKAN
         || treatment.status === TreatmentJobStatus.MENUNGGU_LAB
+        )
       );
       const lastTreatmentDate = invoiceableTreatments
         .map((treatment: any) => getOperationalDateString(
@@ -8601,6 +8632,105 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     ensureSupabaseConnected();
     if (!isValidUUID(treatmentJobId)) throw new Error("ID tindakan tidak valid.");
 
+    let gipalCase: any = null;
+    const { data: printCase, error: printCaseError } = await supabase
+      .from("gipal_cases")
+      .select("*")
+      .eq("print_treatment_job_id", treatmentJobId)
+      .maybeSingle();
+    if (printCaseError) throw new Error(`Gagal memeriksa kasus GIPAL: ${printCaseError.message}`);
+    gipalCase = printCase;
+    if (!gipalCase) {
+      const { data: insertionCase, error: insertionCaseError } = await supabase
+        .from("gipal_cases")
+        .select("*")
+        .eq("insertion_treatment_job_id", treatmentJobId)
+        .maybeSingle();
+      if (insertionCaseError) throw new Error(`Gagal memeriksa kasus GIPAL: ${insertionCaseError.message}`);
+      gipalCase = insertionCase;
+    }
+
+    if (!gipalCase) {
+      const { data: candidate, error: candidateError } = await supabase
+        .from("treatment_jobs")
+        .select("service_name_snapshot")
+        .eq("id", treatmentJobId)
+        .single();
+      if (candidateError || !candidate) {
+        throw new Error(`Gagal memuat tindakan untuk menghitung kompensasi: ${candidateError?.message || "data tidak ditemukan"}`);
+      }
+      if (isGipalPrintService(candidate.service_name_snapshot || "")
+        || isGipalInsertionService(candidate.service_name_snapshot || "")) {
+        throw new Error("Kasus GIPAL belum terhubung ke invoice paket. Daftarkan atau hubungkan kasus sebelum menghitung kompensasi.");
+      }
+      return this.calculateAndAccrueForTreatmentJob(treatmentJobId);
+    }
+
+    const { data: stageIncentives, error: stageIncentivesError } = await supabase
+      .rpc("accrue_gipal_stage_incentives", { p_treatment_job_id: treatmentJobId });
+    if (stageIncentivesError) {
+      throw new Error(`Gagal mencatat insentif tahap GIPAL: ${stageIncentivesError.message}`);
+    }
+    const createdAccruals = (stageIncentives || [])
+      .map((row: any) => this.mapCompensationAccrualFromDb(row));
+    if (!gipalCase.insertion_treatment_job_id) return createdAccruals;
+
+    const { data: gipalTreatments, error: gipalTreatmentsError } = await supabase
+      .from("treatment_jobs")
+      .select("id, status, completed_at")
+      .in("id", [gipalCase.print_treatment_job_id, gipalCase.insertion_treatment_job_id]);
+    if (gipalTreatmentsError) {
+      throw new Error(`Gagal memeriksa penyelesaian tahap GIPAL: ${gipalTreatmentsError.message}`);
+    }
+    const printTreatment = (gipalTreatments || []).find(
+      (treatment: any) => treatment.id === gipalCase.print_treatment_job_id
+    );
+    const insertionTreatment = (gipalTreatments || []).find(
+      (treatment: any) => treatment.id === gipalCase.insertion_treatment_job_id
+    );
+    if (!printTreatment || !insertionTreatment
+      || !canAccrueGipalDoctorCompensation(printTreatment.status, insertionTreatment.status)) {
+      return createdAccruals;
+    }
+
+    const otherTreatmentJobId = treatmentJobId === gipalCase.print_treatment_job_id
+      ? gipalCase.insertion_treatment_job_id
+      : gipalCase.print_treatment_job_id;
+    const { data: otherStageIncentives, error: otherStageIncentivesError } = await supabase
+      .rpc("accrue_gipal_stage_incentives", { p_treatment_job_id: otherTreatmentJobId });
+    if (otherStageIncentivesError) {
+      throw new Error(`Gagal mencatat insentif tahap GIPAL lainnya: ${otherStageIncentivesError.message}`);
+    }
+    createdAccruals.push(
+      ...(otherStageIncentives || []).map((row: any) => this.mapCompensationAccrualFromDb(row))
+    );
+
+    const accrualDate = insertionTreatment.completed_at || AppClock.nowISO();
+    const [printAccruals, insertionAccruals] = await Promise.all([
+      this.calculateAndAccrueForTreatmentJob(
+        gipalCase.print_treatment_job_id,
+        gipalCase.invoice_id,
+        accrualDate,
+        true
+      ),
+      this.calculateAndAccrueForTreatmentJob(
+        gipalCase.insertion_treatment_job_id,
+        gipalCase.invoice_id,
+        accrualDate,
+        true,
+        false
+      )
+    ]);
+    return [...createdAccruals, ...printAccruals, ...insertionAccruals];
+  }
+
+  private async calculateAndAccrueForTreatmentJob(
+    treatmentJobId: string,
+    invoiceIdOverride?: string,
+    accruedAtOverride?: string,
+    isGipalCase = false,
+    requiresLabOverride?: boolean
+  ): Promise<CompensationAccrual[]> {
     const { data: job, error: jobError } = await supabase
       .from("treatment_jobs")
       .select("id, doctor_id, external_doctor_id, pic_assistant_id, service_id, service_name_snapshot, branch_id, visit_id, patient_id, status, completed_at")
@@ -8610,10 +8740,13 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     if (job.status !== TreatmentJobStatus.SELESAI && job.status !== TreatmentJobStatus.DISERAHKAN) {
       throw new Error("Akrual kompensasi hanya dapat dihitung untuk treatment yang sudah SELESAI atau DISERAHKAN");
     }
-    const { data: visitInvoices, error: invoicesError } = await supabase
+    let invoiceQuery = supabase
       .from("invoices")
-      .select("id, patient_id, net_amount, total_amount, discount_amount, updated_at, status")
-      .eq("visit_id", job.visit_id);
+      .select("id, patient_id, net_amount, total_amount, discount_amount, updated_at, status");
+    invoiceQuery = invoiceIdOverride
+      ? invoiceQuery.eq("id", invoiceIdOverride)
+      : invoiceQuery.eq("visit_id", job.visit_id);
+    const { data: visitInvoices, error: invoicesError } = await invoiceQuery;
     if (invoicesError) throw new Error(`Gagal memeriksa pelunasan invoice tindakan: ${invoicesError.message}`);
     const paidInvoices = (visitInvoices || []).filter((invoice: any) => invoice.status === InvoiceStatus.PAID);
     if (!paidInvoices.length) return [];
@@ -8648,7 +8781,8 @@ export class SupabaseCompensationRepository implements CompensationRepository {
       .eq("treatment_job_id", treatmentJobId)
       .maybeSingle();
     if (labOrderError) throw new Error(`Gagal memeriksa nota laboratorium untuk kompensasi: ${labOrderError.message}`);
-    const requiresLab = Boolean(service.requires_lab || (labOrder && labOrder.status !== "CANCELLED"));
+    const requiresLab = requiresLabOverride
+      ?? Boolean(service.requires_lab || (labOrder && labOrder.status !== "CANCELLED"));
     let labInvoiceAmount: number | null = null;
     if (labOrder?.invoice_received_at && labOrder.invoice_amount != null) {
       labInvoiceAmount = Number(labOrder.invoice_amount);
@@ -8697,7 +8831,7 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     if (existingError) throw new Error(`Gagal memeriksa akrual kompensasi yang sudah ada: ${existingError.message}`);
 
     const existingKeys = new Set((existingRows || []).map((row: any) => `${row.staff_id}:${row.rule_id_snapshot}`));
-    const accruedAt = invoice.updated_at || AppClock.nowISO();
+    const accruedAt = accruedAtOverride || invoice.updated_at || AppClock.nowISO();
     const payload = applicableRules.flatMap((rule) => {
       const staffId = rule.staffId;
       const key = `${staffId}:${rule.id}`;
@@ -8739,12 +8873,14 @@ export class SupabaseCompensationRepository implements CompensationRepository {
       createdAccruals = (created || []).map((row: any) => this.mapCompensationAccrualFromDb(row));
     }
 
-    const { data: visitIncentives, error: visitIncentivesError } = await supabase
-      .rpc("accrue_visit_staff_incentives", { p_treatment_job_id: treatmentJobId });
-    if (visitIncentivesError) {
-      throw new Error(`Gagal mencatat insentif referral dan tindakan per kunjungan: ${visitIncentivesError.message}`);
+    if (!isGipalCase) {
+      const { data: visitIncentives, error: visitIncentivesError } = await supabase
+        .rpc("accrue_visit_staff_incentives", { p_treatment_job_id: treatmentJobId });
+      if (visitIncentivesError) {
+        throw new Error(`Gagal mencatat insentif referral dan tindakan per kunjungan: ${visitIncentivesError.message}`);
+      }
+      createdAccruals.push(...(visitIncentives || []).map((row: any) => this.mapCompensationAccrualFromDb(row)));
     }
-    createdAccruals.push(...(visitIncentives || []).map((row: any) => this.mapCompensationAccrualFromDb(row)));
 
     return createdAccruals;
   }
@@ -11106,6 +11242,22 @@ export class SupabaseBackupRepository implements BackupRepository {
 }
 
 export class SupabaseLabRepository implements LabRepository {
+  private mapGipalCase(row: any): GipalCase {
+    return {
+      id: row.id,
+      patientId: row.patient_id,
+      branchId: row.branch_id,
+      invoiceId: row.invoice_id,
+      printTreatmentJobId: row.print_treatment_job_id,
+      printInvoiceItemId: row.print_invoice_item_id,
+      insertionInvoiceItemId: row.insertion_invoice_item_id,
+      insertionBookingId: row.insertion_booking_id || null,
+      insertionTreatmentJobId: row.insertion_treatment_job_id || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
   private mapLabOrder(row: any): LabOrder {
     return {
       id: row.id,
@@ -11155,6 +11307,42 @@ export class SupabaseLabRepository implements LabRepository {
     const { data, error } = await query;
     if (error) throw new Error(`Gagal memuat order laboratorium: ${error.message}`);
     return (data || []).map((row: any) => this.mapLabOrder(row));
+  }
+
+  async getGipalCases(branchId?: string | null): Promise<GipalCase[]> {
+    ensureSupabaseConnected();
+    let query = supabase.from("gipal_cases").select("*").order("created_at", { ascending: false });
+    if (branchId) query = query.eq("branch_id", branchId);
+    const { data, error } = await query;
+    if (error) throw new Error(`Gagal memuat kasus GIPAL: ${error.message}`);
+    return (data || []).map((row: any) => this.mapGipalCase(row));
+  }
+
+  async createGipalCase(data: {
+    invoiceId: string;
+    printTreatmentJobId: string;
+    printInvoiceItemId: string;
+    insertionInvoiceItemId: string;
+  }): Promise<GipalCase> {
+    ensureSupabaseConnected();
+    const { data: row, error } = await supabase.rpc("create_gipal_case", {
+      p_invoice_id: data.invoiceId,
+      p_print_treatment_job_id: data.printTreatmentJobId,
+      p_print_invoice_item_id: data.printInvoiceItemId,
+      p_insertion_invoice_item_id: data.insertionInvoiceItemId
+    });
+    if (error || !row) throw new Error(`Gagal mendaftarkan kasus GIPAL: ${error?.message || "respons kosong"}`);
+    return this.mapGipalCase(row);
+  }
+
+  async linkGipalInsertion(caseId: string, treatmentJobId: string): Promise<GipalCase> {
+    ensureSupabaseConnected();
+    const { data: row, error } = await supabase.rpc("link_gipal_insertion", {
+      p_case_id: caseId,
+      p_treatment_job_id: treatmentJobId
+    });
+    if (error || !row) throw new Error(`Gagal menghubungkan tindakan Insersi GIPAL: ${error?.message || "respons kosong"}`);
+    return this.mapGipalCase(row);
   }
 
   async getLabOrderPayments(orderIds?: string[]): Promise<LabOrderPayment[]> {

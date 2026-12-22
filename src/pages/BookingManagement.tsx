@@ -65,6 +65,7 @@ import { WalkInBookingDemo } from "../components/WalkInBookingDemo";
 import { WeeklyBookingCalendar } from "../components/WeeklyBookingCalendar";
 import { getBookingDoctorDisplayName } from "../utils/doctorNameUtils";
 import { limitBookingPatientSearchResults } from "../utils/bookingPatientSearch";
+import { getGipalInsertionService } from "../utils/gipal";
 
 const addCalendarDays = (date: string, days: number) => {
   const value = new Date(`${date}T12:00:00Z`);
@@ -233,6 +234,9 @@ export const BookingManagement: React.FC = () => {
   const [referralStaffError, setReferralStaffError] = useState<string | null>(null);
   const [formNotes, setFormNotes] = useState<string>("");
   const [plannedServices, setPlannedServices] = useState<MasterService[]>([]);
+  const [gipalBookingCaseId, setGipalBookingCaseId] = useState<string | null>(null);
+  const [gipalBookingError, setGipalBookingError] = useState<string | null>(null);
+  const gipalBookingLaunchRef = useRef<string | null>(null);
   const [bookingSource, setBookingSource] = useState<BookingSource>(BookingSource.FRONT_DESK);
   const [showNewPatientForm, setShowNewPatientForm] = useState(false);
   const [newPatientForm, setNewPatientForm] = useState({
@@ -625,9 +629,93 @@ export const BookingManagement: React.FC = () => {
     setFormError(null);
     setFormSuccess(null);
     setPlannedServices([]);
+    setGipalBookingCaseId(null);
     setIsModalOpen(true);
     navigate(path);
   }, [branches, currentUser, navigate, path, patients, selectedBranchId]);
+
+  useEffect(() => {
+    const requestedCaseId = new URLSearchParams(window.location.search).get("gipalCaseId");
+    if (!requestedCaseId || !currentUser || appLoading || gipalBookingLaunchRef.current === requestedCaseId) {
+      return;
+    }
+
+    gipalBookingLaunchRef.current = requestedCaseId;
+    let active = true;
+    const prepareGipalBooking = async () => {
+      try {
+        const cases = await repos.lab.getGipalCases(
+          currentUser.role === UserRole.BRANCH_ADMIN
+            ? currentUser.assignedBranchId || currentUser.branchId
+            : null
+        );
+        const gipalCase = cases.find((item) => item.id === requestedCaseId);
+        if (!gipalCase) throw new Error("Kasus GIPAL tidak ditemukan atau tidak dapat diakses.");
+        const linkedBooking = gipalCase.insertionBookingId
+          ? await repos.booking.getBookingById(
+            gipalCase.insertionBookingId,
+            currentUser.role,
+            currentUser.assignedBranchId
+          )
+          : null;
+        if (linkedBooking
+          && linkedBooking.status !== BookingStatus.CANCELLED
+          && linkedBooking.status !== BookingStatus.RESCHEDULED
+          && linkedBooking.status !== BookingStatus.NO_SHOW) {
+          throw new Error("Kasus GIPAL sudah memiliki jadwal Insersi aktif.");
+        }
+        const patient = patients.find((item) => item.id === gipalCase.patientId)
+          || await repos.patient.getPatientById(
+            gipalCase.patientId,
+            currentUser.role,
+            currentUser.assignedBranchId
+          );
+        if (!patient) throw new Error("Profil pasien pada kasus GIPAL tidak ditemukan.");
+        const insertionService = getGipalInsertionService(services);
+        if (!insertionService) throw new Error("Layanan Insersi GIPAL aktif tidak ditemukan di master layanan.");
+        if (!active) return;
+
+        setGipalBookingCaseId(gipalCase.id);
+        setGipalBookingError(null);
+        setSelectedPatient(patient);
+        setPatientSearch("");
+        setShowNewPatientForm(false);
+        setFormBranchId(gipalCase.branchId);
+        setFormDate(getTomorrowDateString());
+        setFormDoctorId("");
+        setFormExternalDoctorId("");
+        setFormTimeSlot("");
+        setRequireExplicitTimeSelection(false);
+        setFormReferringStaffId("");
+        setReferringStaffSearch("");
+        setBookingSource(BookingSource.FRONT_DESK);
+        setPlannedServices([insertionService]);
+        setFormNotes(`Jadwal Insersi GIPAL · Kasus ${gipalCase.id}`);
+        setFormError(null);
+        setFormSuccess(null);
+        setIsModalOpen(true);
+        navigate(path);
+      } catch (error) {
+        if (!active) return;
+        setGipalBookingError(error instanceof Error ? error.message : "Gagal menyiapkan jadwal Insersi GIPAL.");
+        navigate(path);
+      }
+    };
+    void prepareGipalBooking();
+    return () => {
+      active = false;
+    };
+  }, [
+    appLoading,
+    currentUser,
+    navigate,
+    path,
+    patients,
+    repos.booking,
+    repos.lab,
+    repos.patient,
+    services
+  ]);
 
   useEffect(() => {
     if (
@@ -1460,13 +1548,16 @@ export const BookingManagement: React.FC = () => {
           doctorNameSnapshot: selectedExternalDoctor?.full_name || selectedDoc?.name || "Dokter",
           branchNameSnapshot: selectedBr?.name || "Cabang",
           referringStaffId: formReferringStaffId || null,
+          gipalCaseId: gipalBookingCaseId,
           scheduleVerified: selectedExternalDoctor ? true : hasScheduleForBranchAndDate
         },
         currentUser?.role,
         currentUser?.assignedBranchId
       );
 
-      setFormSuccess("Booking reservasi berhasil dibuat!");
+      setFormSuccess(gipalBookingCaseId
+        ? "Jadwal Insersi berhasil dibuat dan terhubung ke kasus GIPAL."
+        : "Booking reservasi berhasil dibuat!");
       loadData();
 
       setTimeout(() => {
@@ -1885,6 +1976,8 @@ export const BookingManagement: React.FC = () => {
   };
 
   const handleOpenNewBooking = (date = getTomorrowDateString()) => {
+    setGipalBookingCaseId(null);
+    setGipalBookingError(null);
     setFormDate(date);
     setFormReferringStaffId("");
     setReferringStaffSearch("");
@@ -1993,7 +2086,8 @@ export const BookingManagement: React.FC = () => {
             scheduleVerified: true,
             rescheduledFromBookingId: selectedBooking.id,
             rescheduleReason: rescheduleReason.trim() || undefined,
-            referringStaffId: selectedBooking.referringStaffId || null
+            referringStaffId: selectedBooking.referringStaffId || null,
+            gipalCaseId: selectedBooking.gipalCaseId || null
           },
           currentUser?.role,
           currentUser?.assignedBranchId
@@ -2042,6 +2136,11 @@ export const BookingManagement: React.FC = () => {
       {historyError && (
         <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
           Gagal memuat seluruh riwayat booking: {historyError}
+        </div>
+      )}
+      {gipalBookingError && (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+          Jadwal Insersi GIPAL belum disiapkan: {gipalBookingError}
         </div>
       )}
       {/* SUPABASE PROFILE NOTICE */}
@@ -2574,6 +2673,12 @@ export const BookingManagement: React.FC = () => {
               </button>
             </div>
 
+            {gipalBookingCaseId && (
+              <div className="rounded-lg border border-violet-200 bg-violet-50 p-3 text-xs leading-5 text-violet-900">
+                Jadwal ini untuk kasus GIPAL <span className="font-mono">{gipalBookingCaseId}</span>. Identitas pasien dan tindakan Insersi dikunci agar tidak tertukar.
+              </div>
+            )}
+
             <WalkInBookingDemo
               branchId={formBranchId}
               doctors={doctorsList}
@@ -2623,13 +2728,13 @@ export const BookingManagement: React.FC = () => {
                         </div>
                       )}
                     </div>
-                    <button
+                    {!gipalBookingCaseId && <button
                       type="button"
                       onClick={() => setSelectedPatient(null)}
                       className="text-xs text-emerald-700 hover:underline font-semibold"
                     >
                       Ganti
-                    </button>
+                    </button>}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -2988,7 +3093,7 @@ export const BookingManagement: React.FC = () => {
                       setFormDoctorId("");
                       setWalkInExternalDoctors([]);
                     }}
-                    disabled={currentUser?.role === UserRole.BRANCH_ADMIN}
+                    disabled={currentUser?.role === UserRole.BRANCH_ADMIN || Boolean(gipalBookingCaseId)}
                     className="w-full text-xs bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-medium disabled:opacity-75"
                     id="select-modal-branch"
                   >
@@ -3164,6 +3269,7 @@ export const BookingManagement: React.FC = () => {
                   selectedServiceIds={plannedServices.map((service) => service.id)}
                   onSelectServices={setPlannedServices}
                   branchId={formBranchId}
+                  readOnly={Boolean(gipalBookingCaseId)}
                 />
                 <p className="text-[11px] text-emerald-800 font-semibold mt-2">
                   Total estimasi rencana: {getPlannedTreatmentDurationMinutes(snapshotPlannedTreatments(plannedServices), 0)} menit
