@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import {
+  isLabOrderResolved,
   isLateLabOrderCorrectionCandidate,
   isPendingLabOrderTreatment
 } from "../utils/labOrderEligibility";
@@ -25,6 +26,7 @@ import {
   LabOrderStatus,
   PaymentMethod,
   TreatmentJob,
+  TreatmentJobStatus,
   UserRole
 } from "../types/domain";
 import { getLabPatientDisplayName } from "../utils/labPatientDisplayName";
@@ -82,6 +84,7 @@ export const LabManagement: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [orderView, setOrderView] = useState<"ACTIVE" | "HISTORY">("ACTIVE");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [gipalCaseToLink, setGipalCaseToLink] = useState<GipalCase | null>(null);
   const [gipalInsertionTreatmentId, setGipalInsertionTreatmentId] = useState("");
@@ -172,6 +175,16 @@ export const LabManagement: React.FC = () => {
       )
     );
   }, [gipalCaseToLink, treatmentJobs, serviceById, gipalCases]);
+  const activeGipalCases = useMemo(
+    () => gipalCases.filter((gipalCase) => {
+      if (!gipalCase.insertionTreatmentJobId) return true;
+      const insertionTreatment = treatmentById.get(gipalCase.insertionTreatmentJobId);
+      if (!insertionTreatment) return true;
+      return insertionTreatment.status !== TreatmentJobStatus.SELESAI
+        && insertionTreatment.status !== TreatmentJobStatus.DISERAHKAN;
+    }),
+    [gipalCases, treatmentById]
+  );
   const orderTreatmentIds = useMemo(
     () => new Set(orders.filter((order) => order.status !== "CANCELLED").map((order) => order.treatmentJobId)),
     [orders]
@@ -242,10 +255,22 @@ export const LabManagement: React.FC = () => {
     return balances;
   }, [labInvoices]);
 
+  const orderGroups = useMemo(() => {
+    const active: LabOrder[] = [];
+    const history: LabOrder[] = [];
+    for (const order of orders) {
+      const treatment = treatmentById.get(order.treatmentJobId);
+      if (isLabOrderResolved(order, treatment?.status)) history.push(order);
+      else active.push(order);
+    }
+    return { active, history };
+  }, [orders, treatmentById]);
+
   const filteredOrders = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("id-ID");
-    if (!query) return orders;
-    return orders.filter((order) => {
+    const visibleOrders = orderView === "ACTIVE" ? orderGroups.active : orderGroups.history;
+    if (!query) return visibleOrders;
+    return visibleOrders.filter((order) => {
       const treatment = treatmentById.get(order.treatmentJobId);
       return [
         getTreatmentPatientName(treatment),
@@ -255,7 +280,7 @@ export const LabManagement: React.FC = () => {
         order.invoiceNumber
       ].some((value) => value?.toLocaleLowerCase("id-ID").includes(query));
     });
-  }, [orders, search, treatmentById, getTreatmentPatientName]);
+  }, [orderGroups, orderView, search, treatmentById, getTreatmentPatientName]);
 
   const openNewOrder = () => {
     setActionError(null);
@@ -791,7 +816,7 @@ export const LabManagement: React.FC = () => {
       <section className="grid gap-3 sm:grid-cols-3">
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Order Aktif</p>
-          <p className="mt-1 text-xl font-bold text-slate-900">{orders.filter((order) => order.status !== "RECEIVED" && order.status !== "CANCELLED").length}</p>
+          <p className="mt-1 text-xl font-bold text-slate-900">{orderGroups.active.length}</p>
         </div>
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-800">Sisa Tagihan Laboratorium</p>
@@ -817,16 +842,16 @@ export const LabManagement: React.FC = () => {
         </div>
       )}
 
-      {gipalCases.length > 0 && (
+      {activeGipalCases.length > 0 && (
         <section className="space-y-3 rounded-xl border border-violet-200 bg-violet-50/60 p-4">
           <div>
             <h2 className="text-sm font-bold text-violet-950">Kasus GIPAL</h2>
             <p className="mt-1 text-[11px] text-violet-800">
-              Hubungkan tahap Insersi pada kunjungan berikutnya ke invoice paket yang sama.
+              Kasus hilang dari daftar ini setelah tindakan Insersi selesai. Order lab selesai tetap tersedia di Riwayat.
             </p>
           </div>
           <div className="space-y-2">
-            {gipalCases.map((gipalCase) => {
+            {activeGipalCases.map((gipalCase) => {
               const printTreatment = treatmentById.get(gipalCase.printTreatmentJobId);
               const insertionTreatment = gipalCase.insertionTreatmentJobId
                 ? treatmentById.get(gipalCase.insertionTreatmentJobId)
@@ -890,17 +915,47 @@ export const LabManagement: React.FC = () => {
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-sm font-bold text-slate-900">Daftar Order dan Tagihan</h2>
-          <p className="mt-1 text-[11px] text-slate-500">Admin Cabang memilih kasus yang benar-benar dikirim ke lab. Jasa Dokter kasus tersebut menunggu nota lab dan invoice pasien lunas.</p>
+          <h2 className="text-sm font-bold text-slate-900">
+            {orderView === "ACTIVE" ? "Daftar Kerja Laboratorium" : "Riwayat Order Laboratorium"}
+          </h2>
+          <p className="mt-1 text-[11px] text-slate-500">
+            {orderView === "ACTIVE"
+              ? "Tindak lanjuti order yang belum diterima, belum memiliki nota, atau tindakan klinisnya belum dituntaskan."
+              : "Order yang sudah diterima dan dituntaskan serta order yang dibatalkan. Detail dan pembayaran tetap dapat diperiksa."}
+          </p>
         </div>
-        <input
-          type="search"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Cari pasien, tindakan, laboratorium..."
-          aria-label="Cari order laboratorium"
-          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:max-w-xs"
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1" role="group" aria-label="Tampilan order laboratorium">
+            <button
+              type="button"
+              aria-pressed={orderView === "ACTIVE"}
+              onClick={() => setOrderView("ACTIVE")}
+              className={`rounded-md px-3 py-1.5 text-[11px] font-semibold ${
+                orderView === "ACTIVE" ? "bg-amber-100 text-amber-900" : "text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              Aktif ({orderGroups.active.length})
+            </button>
+            <button
+              type="button"
+              aria-pressed={orderView === "HISTORY"}
+              onClick={() => setOrderView("HISTORY")}
+              className={`rounded-md px-3 py-1.5 text-[11px] font-semibold ${
+                orderView === "HISTORY" ? "bg-slate-200 text-slate-900" : "text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              Riwayat ({orderGroups.history.length})
+            </button>
+          </div>
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Cari pasien, tindakan, laboratorium..."
+            aria-label="Cari order laboratorium"
+            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:max-w-xs"
+          />
+        </div>
       </div>
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
@@ -923,7 +978,9 @@ export const LabManagement: React.FC = () => {
             ) : filteredOrders.length === 0 ? (
               <tr>
                 <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
-                  Belum ada tindakan gigi palsu/prostodonti yang bisa dipilih. Pastikan ada tindakan di cabang ini dan kategorinya sesuai; Admin Cabang memilih per tindakan mana yang benar-benar dikirim ke lab.
+                  {orderView === "ACTIVE"
+                    ? "Tidak ada order laboratorium yang memerlukan tindak lanjut."
+                    : "Belum ada order selesai atau dibatalkan di riwayat."}
                 </td>
               </tr>
             ) : filteredOrders.map((order) => {

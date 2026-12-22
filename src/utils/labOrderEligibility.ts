@@ -1,4 +1,9 @@
-import { MasterService, TreatmentJob, TreatmentJobStatus } from "../types/domain";
+import {
+  LabOrder,
+  MasterService,
+  TreatmentJob,
+  TreatmentJobStatus
+} from "../types/domain";
 
 export function isLabOrderCandidateService(
   service: Pick<MasterService, "name" | "category" | "clinicalCategory" | "requiresLab">
@@ -42,4 +47,16 @@ export function isLateLabOrderCorrectionCandidate(
     && (treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN)
     && (!branchFilter || treatment.branchId === branchFilter)
   );
+}
+
+export function isLabOrderResolved(
+  order: Pick<LabOrder, "status" | "invoiceReceivedAt">,
+  treatmentStatus?: TreatmentJob["status"] | null
+): boolean {
+  if (order.status === "CANCELLED") return true;
+  if (order.status !== "RECEIVED" || !order.invoiceReceivedAt) return false;
+
+  return treatmentStatus === TreatmentJobStatus.SELESAI
+    || treatmentStatus === TreatmentJobStatus.DISERAHKAN
+    || treatmentStatus === TreatmentJobStatus.DIBATALKAN;
 }
