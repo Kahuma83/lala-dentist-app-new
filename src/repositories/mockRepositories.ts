@@ -1845,7 +1845,16 @@ export class MockDoctorScheduleRepository implements DoctorScheduleRepository {
         s.status === ScheduleStatus.ACTIVE
     );
 
+    const isReplacementSchedule = (schedule: DoctorSchedule) =>
+      schedule.notes?.startsWith("Pengganti dokter berdasarkan pengajuan ") === true
+      || schedule.notes?.startsWith("Jadwal diperpanjang untuk penugasan dokter pengganti") === true;
+    const schedulesBeingReplaced = data.status === ScheduleStatus.CANCELLED
+      ? []
+      : activeDoctorSchedulesOnDate.filter((schedule: DoctorSchedule) =>
+        schedule.branchId === data.branchId && !isReplacementSchedule(schedule)
+      );
     const hasConflict = activeDoctorSchedulesOnDate.some((existing: DoctorSchedule) => {
+      if (schedulesBeingReplaced.some((schedule: DoctorSchedule) => schedule.id === existing.id)) return false;
       return data.startTime < existing.endTime && existing.startTime < data.endTime;
     });
 
@@ -1854,8 +1863,11 @@ export class MockDoctorScheduleRepository implements DoctorScheduleRepository {
     }
 
     const now = new Date().toISOString();
+    const currentSchedule = schedulesBeingReplaced.find((schedule: DoctorSchedule) => schedule.id === data.id)
+      || schedulesBeingReplaced[0];
     const newSchedule: DoctorSchedule = {
-      id: data.id || `sched-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      ...currentSchedule,
+      id: currentSchedule?.id || data.id || `sched-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       doctorId: data.doctorId,
       branchId: data.branchId,
       date: data.date,
@@ -1863,11 +1875,22 @@ export class MockDoctorScheduleRepository implements DoctorScheduleRepository {
       endTime: data.endTime,
       status: data.status || ScheduleStatus.ACTIVE,
       notes: data.notes,
-      createdAt: now,
+      createdAt: currentSchedule?.createdAt || now,
       updatedAt: now
     };
 
-    db.doctorSchedules.push(newSchedule);
+    if (currentSchedule) {
+      const replacedIds = new Set(schedulesBeingReplaced.map((schedule: DoctorSchedule) => schedule.id));
+      db.doctorSchedules = db.doctorSchedules.map((schedule: DoctorSchedule) => {
+        if (schedule.id === currentSchedule.id) return newSchedule;
+        if (replacedIds.has(schedule.id)) {
+          return { ...schedule, status: ScheduleStatus.CANCELLED, updatedAt: now };
+        }
+        return schedule;
+      });
+    } else {
+      db.doctorSchedules.push(newSchedule);
+    }
     db.saveToStorage();
     return { ...newSchedule };
   }
@@ -1896,13 +1919,30 @@ export class MockDoctorScheduleRepository implements DoctorScheduleRepository {
     const date = updates.date || current.date;
     const doctorId = updates.doctorId || current.doctorId;
     const status = updates.status || current.status;
+    const branchId = updates.branchId || current.branchId;
 
     if (startTime >= endTime) {
       throw new Error("Waktu mulai harus lebih awal dari waktu selesai");
     }
 
+    const isReplacementSchedule = (schedule: DoctorSchedule) =>
+      schedule.notes?.startsWith("Pengganti dokter berdasarkan pengajuan ") === true
+      || schedule.notes?.startsWith("Jadwal diperpanjang untuk penugasan dokter pengganti") === true;
+    if (isReplacementSchedule(current)) {
+      throw new Error("Jadwal penugasan dokter pengganti tidak dapat diubah dari jadwal reguler");
+    }
+
     // Overlap collision check if schedule is ACTIVE
     if (status === ScheduleStatus.ACTIVE) {
+      const targetSchedules = db.doctorSchedules.filter(
+        (s: DoctorSchedule) =>
+          s.id !== id
+          && s.doctorId === doctorId
+          && s.branchId === branchId
+          && s.date === date
+          && s.status === ScheduleStatus.ACTIVE
+          && !isReplacementSchedule(s)
+      );
       const activeDoctorSchedulesOnDate = db.doctorSchedules.filter(
         (s: DoctorSchedule) =>
           s.id !== id &&
@@ -1912,6 +1952,7 @@ export class MockDoctorScheduleRepository implements DoctorScheduleRepository {
       );
 
       const hasConflict = activeDoctorSchedulesOnDate.some((existing: DoctorSchedule) => {
+        if (targetSchedules.some((schedule: DoctorSchedule) => schedule.id === existing.id)) return false;
         return startTime < existing.endTime && existing.startTime < endTime;
       });
 
@@ -1923,6 +1964,7 @@ export class MockDoctorScheduleRepository implements DoctorScheduleRepository {
     const updated: DoctorSchedule = {
       ...current,
       ...updates,
+      branchId,
       startTime,
       endTime,
       date,
@@ -1931,7 +1973,26 @@ export class MockDoctorScheduleRepository implements DoctorScheduleRepository {
       updatedAt: new Date().toISOString()
     };
 
-    db.doctorSchedules[index] = updated;
+    const changedKey = current.doctorId !== updated.doctorId
+      || current.branchId !== updated.branchId
+      || current.date !== updated.date;
+    db.doctorSchedules = db.doctorSchedules.map((schedule: DoctorSchedule) => {
+      if (schedule.id === id) return updated;
+      if (updated.status !== ScheduleStatus.ACTIVE || schedule.status !== ScheduleStatus.ACTIVE || isReplacementSchedule(schedule)) {
+        return schedule;
+      }
+      const sameTargetKey = schedule.doctorId === updated.doctorId
+        && schedule.branchId === updated.branchId
+        && schedule.date === updated.date;
+      const samePreviousKey = changedKey
+        && schedule.doctorId === current.doctorId
+        && schedule.branchId === current.branchId
+        && schedule.date === current.date;
+      if ((sameTargetKey && !isReplacementSchedule(updated)) || samePreviousKey) {
+        return { ...schedule, status: ScheduleStatus.CANCELLED, updatedAt: updated.updatedAt };
+      }
+      return schedule;
+    });
     db.saveToStorage();
     return { ...updated };
   }

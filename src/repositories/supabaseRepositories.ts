@@ -7648,6 +7648,11 @@ export class SupabaseConfigurationRepository implements ConfigurationRepository 
 // 16. SUPABASE DOCTOR SCHEDULE REPOSITORY
 // =====================================================================
 export class SupabaseDoctorScheduleRepository implements DoctorScheduleRepository {
+  private isReplacementSchedule(schedule: Pick<DoctorSchedule, "notes">): boolean {
+    return schedule.notes?.startsWith("Pengganti dokter berdasarkan pengajuan ") === true
+      || schedule.notes?.startsWith("Jadwal diperpanjang untuk penugasan dokter pengganti") === true;
+  }
+
   private getFallbackBranches(): DentalBranch[] {
     if (!useRepositoryTestFallbacks()) return [];
     if (typeof window !== "undefined") {
@@ -7729,7 +7734,7 @@ export class SupabaseDoctorScheduleRepository implements DoctorScheduleRepositor
       // to avoid 42501 permission denied when anon client queries doctor_schedules
       let q = supabase
         .from("doctor_schedules")
-        .select("id, doctor_id, branch_id, date, start_time, end_time, status, created_at, updated_at")
+        .select("id, doctor_id, branch_id, date, start_time, end_time, status, notes, created_at, updated_at")
         .order("date");
 
       const effBranch = (currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId ? userBranchId : filter?.branchId;
@@ -7861,24 +7866,25 @@ export class SupabaseDoctorScheduleRepository implements DoctorScheduleRepositor
         throw new Error("ID Dokter atau ID Cabang tidak valid (Format UUID diperlukan untuk database Supabase).");
       }
 
-      const payload: any = {
-        doctor_id: data.doctorId,
-        branch_id: data.branchId,
-        date: data.date,
-        start_time: data.startTime,
-        end_time: data.endTime,
-        status: data.status || ScheduleStatus.ACTIVE,
-        notes: data.notes || null
-      };
-      if (data.id && isValidUUID(data.id)) payload.id = data.id;
-
-      const { data: created, error } = await supabase.from("doctor_schedules").insert(payload).select().single();
+      const { data: savedData, error } = await supabase.rpc("save_doctor_schedule", {
+        p_schedule_id: data.id && isValidUUID(data.id) ? data.id : null,
+        p_doctor_id: data.doctorId,
+        p_branch_id: data.branchId,
+        p_date: data.date,
+        p_start_time: data.startTime,
+        p_end_time: data.endTime,
+        p_status: data.status || ScheduleStatus.ACTIVE,
+        p_notes: data.notes || null,
+        p_create_if_missing: true
+      });
       if (error) {
         if (error.code === "42501" || error.message?.includes("permission denied")) {
           throw new Error(`Akses ditolak (Supabase 42501): Pengguna tidak memiliki izin RLS untuk mengelola jadwal pada cabang '${data.branchId}'.`);
         }
         throw new Error(`Gagal menyimpan jadwal ke Supabase: ${error.message}`);
       }
+      const created = Array.isArray(savedData) ? savedData[0] : savedData;
+      if (!created) throw new Error("Supabase tidak mengembalikan jadwal yang tersimpan.");
 
       return {
         id: created.id,
@@ -7901,8 +7907,25 @@ export class SupabaseDoctorScheduleRepository implements DoctorScheduleRepositor
     }
     // 3. Test fallback mode (explicitly marked as LOCAL_ONLY)
     const now = new Date().toISOString();
-    const scheduleId = data.id || (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `sch-${Date.now()}`);
+    const existing = this.getFallbackSchedules();
+    const shouldReplaceActive = (data.status || ScheduleStatus.ACTIVE) === ScheduleStatus.ACTIVE;
+    const matchesBranchDate = (schedule: DoctorSchedule) =>
+      shouldReplaceActive
+      &&
+      schedule.status === ScheduleStatus.ACTIVE
+      && schedule.doctorId === data.doctorId
+      && schedule.branchId === data.branchId
+      && schedule.date === data.date
+      && !this.isReplacementSchedule(schedule);
+    const existingSchedule = !shouldReplaceActive
+      ? undefined
+      : existing.find((schedule) => schedule.id === data.id && matchesBranchDate(schedule))
+        || existing.find(matchesBranchDate);
+    const scheduleId = existingSchedule?.id
+      || data.id
+      || (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `sch-${Date.now()}`);
     const localSchedule: DoctorSchedule = {
+      ...existingSchedule,
       id: scheduleId,
       doctorId: data.doctorId,
       branchId: data.branchId,
@@ -7913,12 +7936,18 @@ export class SupabaseDoctorScheduleRepository implements DoctorScheduleRepositor
       notes: data.notes,
       isLocalOnly: true,
       syncStatus: "LOCAL_ONLY" as const,
-      createdAt: now,
+      createdAt: existingSchedule?.createdAt || now,
       updatedAt: now
     };
 
-    const existing = this.getFallbackSchedules();
-    const updated = [localSchedule, ...existing.filter((s) => s.id !== scheduleId)];
+    const updated = existing
+      .filter((schedule) => schedule.id !== scheduleId)
+      .map((schedule) =>
+        matchesBranchDate(schedule)
+          ? { ...schedule, status: ScheduleStatus.CANCELLED, updatedAt: now }
+          : schedule
+      );
+    updated.unshift(localSchedule);
     this.saveFallbackSchedules(updated);
     return localSchedule;
   }
@@ -7931,18 +7960,6 @@ export class SupabaseDoctorScheduleRepository implements DoctorScheduleRepositor
   ): Promise<DoctorSchedule> {
     if (!useRepositoryTestFallbacks()) ensureSupabaseConnected();
     const cachedBranches = this.getFallbackBranches();
-    // 1. Strict Multi-Branch Isolation Check
-    if (currentUserRole === UserRole.BRANCH_ADMIN && userBranchId) {
-      const existing = await this.getScheduleById(id);
-      if (existing && !isBranchMatch(existing.branchId, userBranchId, cachedBranches)) {
-        throw new Error("Branch Admin tidak diizinkan mengubah jadwal cabang lain");
-      }
-      if (updates.branchId && !isBranchMatch(updates.branchId, userBranchId, cachedBranches)) {
-        throw new Error("Branch Admin tidak diizinkan mengubah jadwal ke cabang lain");
-      }
-    }
-
-    // 2. Production Remote Supabase Execution
     if (isSupabaseConfigured && supabase) {
       await this.assertAuthenticatedSession();
 
@@ -7950,22 +7967,54 @@ export class SupabaseDoctorScheduleRepository implements DoctorScheduleRepositor
         throw new Error("ID Jadwal tidak valid (Format UUID diperlukan untuk database Supabase).");
       }
 
-      const payload: any = { updated_at: new Date().toISOString() };
-      if (updates.branchId) payload.branch_id = updates.branchId;
-      if (updates.doctorId) payload.doctor_id = updates.doctorId;
-      if (updates.date) payload.date = updates.date;
-      if (updates.startTime) payload.start_time = updates.startTime;
-      if (updates.endTime) payload.end_time = updates.endTime;
-      if (updates.status) payload.status = updates.status;
-      if (updates.notes !== undefined) payload.notes = updates.notes;
+      const existing = await this.getScheduleById(id);
+      if (!existing) throw new Error("Jadwal dokter tidak ditemukan atau tidak dapat diakses.");
+      if (currentUserRole === UserRole.BRANCH_ADMIN && userBranchId) {
+        if (!isBranchMatch(existing.branchId, userBranchId, cachedBranches)) {
+          throw new Error("Branch Admin tidak diizinkan mengubah jadwal cabang lain");
+        }
+        if (updates.branchId && !isBranchMatch(updates.branchId, userBranchId, cachedBranches)) {
+          throw new Error("Branch Admin tidak diizinkan mengubah jadwal ke cabang lain");
+        }
+      }
 
-      const { data, error } = await supabase.from("doctor_schedules").update(payload).eq("id", id).select().single();
+      const next = { ...existing, ...updates };
+      const saveResult = next.status === ScheduleStatus.ACTIVE
+        ? await supabase.rpc("save_doctor_schedule", {
+          p_schedule_id: id,
+          p_doctor_id: next.doctorId,
+          p_branch_id: next.branchId,
+          p_date: next.date,
+          p_start_time: next.startTime,
+          p_end_time: next.endTime,
+          p_status: next.status,
+          p_notes: next.notes || null,
+          p_create_if_missing: false
+        })
+        : await supabase
+          .from("doctor_schedules")
+          .update({
+            doctor_id: next.doctorId,
+            branch_id: next.branchId,
+            date: next.date,
+            start_time: next.startTime,
+            end_time: next.endTime,
+            status: next.status,
+            notes: next.notes || null,
+            updated_at: new Date().toISOString()
+          })
+          .eq("id", id)
+          .select()
+          .single();
+      const { data: savedData, error } = saveResult;
       if (error) {
         if (error.code === "42501" || error.message?.includes("permission denied")) {
           throw new Error(`Akses ditolak (Supabase 42501): Pengguna tidak memiliki izin RLS untuk memperbarui jadwal.`);
         }
         throw new Error(`Gagal memperbarui jadwal di Supabase: ${error.message}`);
       }
+      const data = Array.isArray(savedData) ? savedData[0] : savedData;
+      if (!data) throw new Error("Supabase tidak mengembalikan jadwal yang diperbarui.");
 
       return {
         id: data.id,
@@ -7986,6 +8035,15 @@ export class SupabaseDoctorScheduleRepository implements DoctorScheduleRepositor
     if (!useRepositoryTestFallbacks()) {
       throw new Error("Jadwal dokter tidak diperbarui di Supabase.");
     }
+    if (currentUserRole === UserRole.BRANCH_ADMIN && userBranchId) {
+      const existing = await this.getScheduleById(id);
+      if (existing && !isBranchMatch(existing.branchId, userBranchId, cachedBranches)) {
+        throw new Error("Branch Admin tidak diizinkan mengubah jadwal cabang lain");
+      }
+      if (updates.branchId && !isBranchMatch(updates.branchId, userBranchId, cachedBranches)) {
+        throw new Error("Branch Admin tidak diizinkan mengubah jadwal ke cabang lain");
+      }
+    }
     // 3. Test fallback mode
     const now = new Date().toISOString();
     const existing = this.getFallbackSchedules();
@@ -8002,7 +8060,27 @@ export class SupabaseDoctorScheduleRepository implements DoctorScheduleRepositor
       updatedAt: now
     };
 
-    const newSchedules = existing.map((s) => (s.id === id ? updatedItem : s));
+    const changedKey = item.doctorId !== updatedItem.doctorId
+      || item.branchId !== updatedItem.branchId
+      || item.date !== updatedItem.date;
+    const newSchedules = existing
+      .filter((schedule) => schedule.id !== id)
+      .map((schedule) => {
+        const sameTargetKey = schedule.doctorId === updatedItem.doctorId
+          && schedule.branchId === updatedItem.branchId
+          && schedule.date === updatedItem.date;
+        const samePreviousKey = changedKey
+          && schedule.doctorId === item.doctorId
+          && schedule.branchId === item.branchId
+          && schedule.date === item.date;
+        return updatedItem.status === ScheduleStatus.ACTIVE
+          && schedule.status === ScheduleStatus.ACTIVE
+          && !this.isReplacementSchedule(schedule)
+          && ((sameTargetKey && !this.isReplacementSchedule(updatedItem)) || samePreviousKey)
+          ? { ...schedule, status: ScheduleStatus.CANCELLED, updatedAt: now }
+          : schedule;
+      });
+    newSchedules.unshift(updatedItem);
     this.saveFallbackSchedules(newSchedules);
     return updatedItem;
   }
