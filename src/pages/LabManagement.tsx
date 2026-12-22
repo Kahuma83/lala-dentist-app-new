@@ -260,11 +260,14 @@ export const LabManagement: React.FC = () => {
     const history: LabOrder[] = [];
     for (const order of orders) {
       const treatment = treatmentById.get(order.treatmentJobId);
-      if (isLabOrderResolved(order, treatment?.status)) history.push(order);
+      const patientOutstanding = treatment
+        ? patientOutstandingByVisit.get(treatment.visitId) || 0
+        : 0;
+      if (isLabOrderResolved(order, treatment?.status, patientOutstanding)) history.push(order);
       else active.push(order);
     }
     return { active, history };
-  }, [orders, treatmentById]);
+  }, [orders, treatmentById, patientOutstandingByVisit]);
 
   const filteredOrders = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("id-ID");
@@ -920,8 +923,8 @@ export const LabManagement: React.FC = () => {
           </h2>
           <p className="mt-1 text-[11px] text-slate-500">
             {orderView === "ACTIVE"
-              ? "Tindak lanjuti order yang belum diterima, belum memiliki nota, atau tindakan klinisnya belum dituntaskan."
-              : "Order yang sudah diterima dan dituntaskan serta order yang dibatalkan. Detail dan pembayaran tetap dapat diperiksa."}
+              ? "Tindak lanjuti order yang belum diterima, belum memiliki nota, tindakan klinisnya belum dituntaskan, atau invoice pasien masih bersaldo."
+              : "Order yang lab dan tindakannya sudah dituntaskan serta invoice pasien lunas, atau order yang dibatalkan tanpa sisa tagihan."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

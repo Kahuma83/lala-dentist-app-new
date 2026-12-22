@@ -486,6 +486,12 @@ export const Invoices: React.FC = () => {
     return b ? b.name : branchId;
   };
 
+  const gipalInsertionTreatmentIds = useMemo(
+    () => new Set(gipalCases
+      .map((gipalCase) => gipalCase.insertionTreatmentJobId)
+      .filter((id): id is string => Boolean(id))),
+    [gipalCases]
+  );
   const allInvoiceReadyVisits = Array.from(
     treatments.reduce((grouped, treatment) => {
       const current = grouped.get(treatment.visitId) || [];
@@ -526,12 +532,6 @@ export const Invoices: React.FC = () => {
     .filter(Boolean)
     .sort()
     .at(-1) || getTodayDateString();
-  const gipalInsertionTreatmentIds = useMemo(
-    () => new Set(gipalCases
-      .map((gipalCase) => gipalCase.insertionTreatmentJobId)
-      .filter((id): id is string => Boolean(id))),
-    [gipalCases]
-  );
 
   const handlePrepareTreatmentInvoice = (visitId: string, visitTreatments: TreatmentJob[]) => {
     if (!gipalCasesLoaded) {
