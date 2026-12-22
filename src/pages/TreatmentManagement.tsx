@@ -227,8 +227,16 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
     && Number.isSafeInteger(order.invoiceAmount)
     && Number(order.invoiceAmount) > 0
   );
+  const requiresLabBeforeDoctorCompletion = (treatment: TreatmentJob) =>
+    currentUser?.role === UserRole.DOCTOR
+    && isGipalPrintService(
+      treatment.serviceNameSnapshot
+      || services.find((service) => service.id === treatment.serviceId)?.name
+      || ""
+    );
   const canCompleteNow = (treatment: TreatmentJob) =>
-    treatment.status === TreatmentJobStatus.DALAM_PROSES
+    (treatment.status === TreatmentJobStatus.DALAM_PROSES
+      && !requiresLabBeforeDoctorCompletion(treatment))
     || (treatment.status === TreatmentJobStatus.MENUNGGU_LAB && hasReceivedLabInvoice(treatment));
   const closesVisitForQueue = (treatment: TreatmentJob) =>
     treatment.status === TreatmentJobStatus.SELESAI
@@ -2016,6 +2024,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                       || treatment.status === TreatmentJobStatus.MENUNGGU_LAB
                       || treatment.status === TreatmentJobStatus.DIBATALKAN
                     )
+                    && inProgress.every(canCompleteNow)
                     && inProgress.every(canCompleteTreatment);
                   const completedCount = visitTreatments.filter((treatment) =>
                     treatment.status === TreatmentJobStatus.SELESAI
@@ -2189,6 +2198,13 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                     {treatment.startedAt && <span>Mulai {formatActivityDateTime(treatment.startedAt)}</span>}
                                     {treatment.completedAt && <span>Selesai {formatActivityDateTime(treatment.completedAt)}</span>}
                                   </div>
+                                  {currentUser?.role === UserRole.DOCTOR
+                                    && treatment.status === TreatmentJobStatus.DALAM_PROSES
+                                    && requiresLabBeforeDoctorCompletion(treatment) && (
+                                    <p className="mt-1 text-[10px] font-semibold text-violet-700">
+                                      Cetak GIPAL wajib ditandai Menunggu Lab sebelum dapat diselesaikan.
+                                    </p>
+                                  )}
                                   {treatment.notes && <p className="mt-1 text-[10px] text-teal-700">{treatment.notes}</p>}
                                   {treatment.returnReason && treatment.status === TreatmentJobStatus.PERLU_REVISI && (
                                     <p className="mt-1 text-[10px] text-rose-700">Koreksi kasir: {treatment.returnReason}</p>

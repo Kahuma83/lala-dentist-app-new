@@ -4,11 +4,12 @@ import {
   TreatmentJob,
   TreatmentJobStatus
 } from "../types/domain";
+import { isGipalPrintService } from "./gipal";
 
 export function isLabOrderCandidateService(
   service: Pick<MasterService, "name" | "category" | "clinicalCategory" | "requiresLab">
 ): boolean {
-  if (service.requiresLab) return true;
+  if (service.requiresLab || isGipalPrintService(service.name)) return true;
 
   const categories = [service.category, service.clinicalCategory]
     .filter((category): category is string => Boolean(category))
