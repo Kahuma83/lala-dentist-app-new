@@ -9636,12 +9636,28 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       updatedAt: row.updated_at
     };
   }
-  async getJournals(filter?: JournalFilter): Promise<JournalEntry[]> {
+  async getJournals(
+    filter?: JournalFilter,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<JournalEntry[]> {
     ensureSupabaseConnected();
-    let q = supabase.from("journal_entries").select("*").order("journal_date", { ascending: false });
+    let q = supabase
+      .from("journal_entries")
+      .select("id,journal_number,journal_date,branch_id,description,source_type,source_id,payment_method,cash_source,event,reversal_of_journal_id,reversal_reason,corrects_journal_id,correction_reason,status,total_debit,total_credit,created_by,created_at,posted_at,posted_by,updated_at")
+      .order("journal_date", { ascending: false });
+    const effectiveBranchId = currentUserRole === UserRole.BRANCH_ADMIN
+      ? userBranchId || filter?.branchId
+      : filter?.branchId;
+    if (effectiveBranchId) q = q.eq("branch_id", effectiveBranchId);
+    if (filter?.status) q = q.eq("status", filter.status);
+    if (filter?.sourceType) q = q.eq("source_type", filter.sourceType);
+    if (filter?.sourceId) q = q.eq("source_id", filter.sourceId);
+    if (filter?.dateFrom) q = q.gte("journal_date", filter.dateFrom);
+    if (filter?.dateTo) q = q.lte("journal_date", filter.dateTo);
     const { data, error } = await q;
     if (error) return handleSupabaseReadError("journal_entries", error, []);
-    return (data || []).map((row: any) => ({
+    const journals = (data || []).map((row: any) => ({
       id: row.id,
       journalNumber: row.journal_number,
       journalDate: row.journal_date,
@@ -9666,6 +9682,13 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       postedBy: row.posted_by,
       updatedAt: row.updated_at
     }));
+    const search = filter?.search?.trim().toLowerCase();
+    if (!search) return journals;
+    return journals.filter((journal) =>
+      journal.journalNumber.toLowerCase().includes(search)
+      || journal.description.toLowerCase().includes(search)
+      || Boolean(journal.sourceId?.toLowerCase().includes(search))
+    );
   }
   async getJournalById(id: string): Promise<JournalEntry | null> {
     ensureSupabaseConnected();

@@ -89,25 +89,9 @@ export const Accounting: React.FC = () => {
 
   // Sync with global journals if updated in context
   useEffect(() => {
-    if (journals && journals.length > 0) {
-      setLocalJournals(journals);
-    }
+    setLocalJournals(journals || []);
+    setLastRefreshedAt(new Date());
   }, [journals]);
-
-  // Load fresh journals directly from repository
-  const loadJournalsData = async () => {
-    setIsRefreshingJournals(true);
-    try {
-      const fresh = await accountingRepo.getJournals();
-      setLocalJournals(fresh);
-      setLastRefreshedAt(new Date());
-    } catch (err: any) {
-      console.warn("Failed to refresh accounting journals:", err);
-      setActionError(err.message || "Gagal memuat ulang jurnal akuntansi.");
-    } finally {
-      setIsRefreshingJournals(false);
-    }
-  };
 
   const synchronizeAccounting = async () => {
     setIsRefreshingJournals(true);
@@ -162,8 +146,7 @@ export const Accounting: React.FC = () => {
         }
       }
 
-      await refreshData();
-      await loadJournalsData();
+      await refreshData("journal_entries");
 
       if (postingErrors.length > 0) {
         setActionError(
@@ -180,11 +163,6 @@ export const Accounting: React.FC = () => {
       setIsRefreshingJournals(false);
     }
   };
-
-  // Auto-refresh journals on mount and when entering journals tab
-  useEffect(() => {
-    loadJournalsData();
-  }, [activeTab]);
 
   // COA Filter States
   const [coaSearch, setCoaSearch] = useState("");
@@ -609,7 +587,7 @@ export const Accounting: React.FC = () => {
         setSuccessMessage(`Draft jurnal ${formatShortAccountingReference(created.journalNumber)} berhasil disimpan.`);
       }
 
-      await refreshData();
+      await refreshData("journal_entries");
       setIsCreateJournalOpen(false);
       resetJournalForm();
     } catch (err: unknown) {
@@ -644,7 +622,7 @@ export const Accounting: React.FC = () => {
         currentUser?.assignedBranchId
       );
       setSuccessMessage(`Jurnal ${formatShortAccountingReference(posted.journalNumber)} berhasil diposting.`);
-      await refreshData();
+      await refreshData("journal_entries");
       if (selectedJournal && selectedJournal.id === journalId) {
         setSelectedJournal(posted);
       }
@@ -673,7 +651,7 @@ export const Accounting: React.FC = () => {
       setSuccessMessage(`Jurnal ${formatShortAccountingReference(voided.journalNumber)} berhasil dibatalkan (VOID).`);
       setVoidReasonModalOpen(false);
       setVoidReasonText("");
-      await refreshData();
+      await refreshData("journal_entries");
       setSelectedJournal(voided);
     } catch (err: unknown) {
       if (err instanceof Error) {
@@ -719,8 +697,7 @@ export const Accounting: React.FC = () => {
         currentUser?.role,
         currentUser?.role === UserRole.BRANCH_ADMIN ? currentUser.assignedBranchId || currentUser.branchId : null
       );
-      await refreshData();
-      await loadJournalsData();
+      await refreshData("journal_entries");
       setSelectedJournal(reversal);
       setSuccessMessage(`Jurnal pembalik ${formatShortAccountingReference(reversal.journalNumber)} berhasil diposting.`);
       setIsReversalModalOpen(false);
@@ -767,7 +744,7 @@ export const Accounting: React.FC = () => {
         setSelectedJournal(null);
       }
       setJournalToDelete(null);
-      await refreshData();
+      await refreshData("journal_entries");
     } catch (err: unknown) {
       if (err instanceof Error) {
         setActionError(err.message);
@@ -797,7 +774,7 @@ export const Accounting: React.FC = () => {
 
       const created = await accountingRepo.createAccount(input);
       setSuccessMessage(`Akun ${created.code} - ${created.name} berhasil dibuat.`);
-      await refreshData();
+      await refreshData("chart_of_accounts");
       setIsCreateAccountOpen(false);
       resetAccountForm();
     } catch (err: unknown) {
@@ -828,7 +805,7 @@ export const Accounting: React.FC = () => {
 
       const updated = await accountingRepo.updateAccount(selectedAccountForEdit.id, updates);
       setSuccessMessage(`Akun ${updated.code} - ${updated.name} berhasil diperbarui.`);
-      await refreshData();
+      await refreshData("chart_of_accounts");
       setIsEditAccountOpen(false);
       setSelectedAccountForEdit(null);
       resetAccountForm();
@@ -954,8 +931,12 @@ export const Accounting: React.FC = () => {
 
           <button
             onClick={async () => {
-              await loadJournalsData();
-              await refreshData();
+              setIsRefreshingJournals(true);
+              try {
+                await refreshData();
+              } finally {
+                setIsRefreshingJournals(false);
+              }
             }}
             title="Refresh Data & Sinkronkan Jurnal"
             className="p-2.5 text-slate-600 hover:text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors flex items-center gap-1.5 text-xs font-semibold"

@@ -94,6 +94,32 @@ const medicalRecordRepo = suite.medicalRecord;
 const promotionRepo = suite.promotion;
 const backupRepo = suite.backup;
 
+const mapRealtimeJournalEntry = (row: any): JournalEntry => ({
+  id: row.id,
+  journalNumber: row.journal_number,
+  journalDate: row.journal_date,
+  branchId: row.branch_id,
+  description: row.description,
+  sourceType: row.source_type,
+  sourceId: row.source_id,
+  paymentMethod: row.payment_method || null,
+  cashSource: row.cash_source || null,
+  event: row.event,
+  reversalOfJournalId: row.reversal_of_journal_id,
+  reversalReason: row.reversal_reason,
+  correctsJournalId: row.corrects_journal_id,
+  correctionReason: row.correction_reason,
+  status: row.status,
+  totalDebit: Number(row.total_debit || 0),
+  totalCredit: Number(row.total_credit || 0),
+  lines: [],
+  createdBy: row.created_by || "System",
+  createdAt: row.created_at,
+  postedAt: row.posted_at,
+  postedBy: row.posted_by,
+  updatedAt: row.updated_at
+});
+
 const PATIENT_REALTIME_TABLES = [
   "bookings",
   "dental_branches",
@@ -475,6 +501,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     )
       ? (currentUser.assignedBranchId ?? currentUser.branchId ?? null)
       : null;
+    const canReadJournalEntries = !isSupabaseConfigured
+      || userRole === UserRole.SUPER_ADMIN
+      || userRole === UserRole.BRANCH_ADMIN;
+    const journalFilter = userRole === UserRole.BRANCH_ADMIN && userBranchId
+      ? { branchId: userBranchId }
+      : undefined;
     const getUserVisits = () => visitRepo.getOperationalVisits(
       userBranchId,
       userRole,
@@ -719,7 +751,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setAccounts(await accountingRepo.getAccounts());
             return;
           case "journal_entries":
-            setJournals(await accountingRepo.getJournals());
+            if (!canReadJournalEntries) {
+              setJournals([]);
+              return;
+            }
+            setJournals(await accountingRepo.getJournals(journalFilter, userRole, userBranchId));
             return;
           case "promotion_media":
             setPromotions(await promotionRepo.getPromotions());
@@ -773,7 +809,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         payrollRepo.getPayrolls(),
         configRepo.getServices(),
         accountingRepo.getAccounts(),
-        accountingRepo.getJournals(),
+        canReadJournalEntries
+          ? accountingRepo.getJournals(journalFilter, userRole, userBranchId)
+          : Promise.resolve([]),
         promotionRepo.getPromotions(),
         configRepo.getClinicBranding()
       ]);
@@ -1075,7 +1113,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : currentUser?.role === UserRole.OB
       ? ["attendances", "dental_branches"]
       : undefined,
+    onJournalChange: (eventType, payload) => {
+      if (
+        isSupabaseConfigured
+        && currentUser?.role !== UserRole.SUPER_ADMIN
+        && currentUser?.role !== UserRole.BRANCH_ADMIN
+      ) return;
+
+      const row = payload?.new;
+      const journalId = row?.id || payload?.old?.id;
+      if (!journalId) {
+        console.error("Perubahan realtime jurnal tidak memiliki ID jurnal.");
+        return;
+      }
+
+      if (eventType === "DELETE") {
+        setJournals((current) => current.filter((journal) => journal.id !== journalId));
+        return;
+      }
+      if (!row?.id) {
+        console.error("Perubahan realtime jurnal tidak memiliki data jurnal baru.");
+        return;
+      }
+
+      const updatedJournal = mapRealtimeJournalEntry(row);
+      setJournals((current) => [
+        updatedJournal,
+        ...current.filter((journal) => journal.id !== journalId)
+      ].sort((a, b) =>
+        b.journalDate.localeCompare(a.journalDate)
+        || b.createdAt.localeCompare(a.createdAt)
+      ));
+    },
     onAnyChange: (table) => {
+      if (table === "journal_entries") return;
       void refreshDataRef.current(table);
     }
   });
