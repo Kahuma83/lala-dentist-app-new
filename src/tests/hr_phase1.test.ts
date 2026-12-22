@@ -352,6 +352,47 @@ describe("PHASE HR-1: Master SDM, Dokter Multi-Cabang, Jadwal Dokter & Shift Sta
     expect(sched.endTime).toBe("14:00");
   });
 
+  it("replaces the active schedule for the same doctor, branch, and date while preserving other branches", async () => {
+    const doc = (await docRepo.getDoctors())[0];
+    const testDate = "2026-10-19";
+    const original = await scheduleRepo.createSchedule({
+      doctorId: doc.id,
+      branchId: "branch-gebang",
+      date: testDate,
+      startTime: "08:00",
+      endTime: "12:00",
+      status: ScheduleStatus.ACTIVE
+    });
+    const otherBranch = await scheduleRepo.createSchedule({
+      doctorId: doc.id,
+      branchId: "branch-kampus",
+      date: testDate,
+      startTime: "14:00",
+      endTime: "18:00",
+      status: ScheduleStatus.ACTIVE
+    });
+
+    const replacement = await scheduleRepo.createSchedule({
+      doctorId: doc.id,
+      branchId: "branch-gebang",
+      date: testDate,
+      startTime: "08:30",
+      endTime: "12:30",
+      status: ScheduleStatus.ACTIVE
+    });
+    const activeSchedules = await scheduleRepo.getSchedules({
+      doctorId: doc.id,
+      date: testDate,
+      status: ScheduleStatus.ACTIVE
+    });
+
+    expect(replacement.id).toBe(original.id);
+    expect(replacement.startTime).toBe("08:30");
+    expect(activeSchedules).toHaveLength(2);
+    expect(activeSchedules.find((schedule) => schedule.branchId === "branch-gebang")?.id).toBe(original.id);
+    expect(activeSchedules.find((schedule) => schedule.branchId === "branch-kampus")?.id).toBe(otherBranch.id);
+  });
+
   it("Test 21: Validation: Reject schedule if startTime >= endTime", async () => {
     const doc = (await docRepo.getDoctors())[0];
     await expect(
@@ -394,12 +435,12 @@ describe("PHASE HR-1: Master SDM, Dokter Multi-Cabang, Jadwal Dokter & Shift Sta
     ).rejects.toThrow(/berstatus tidak aktif/i);
   });
 
-  it("Test 23: Collision Detection: Reject schedule if doctor already has an overlapping active schedule", async () => {
+  it("Test 23: Rejects overlapping cross-branch schedules and replaces same-branch schedules", async () => {
     const doc = (await docRepo.getDoctors())[0];
     const testDate = "2026-10-20";
 
     // Schedule 1: 08:00 - 14:00 at Gebang
-    await scheduleRepo.createSchedule({
+    const firstSchedule = await scheduleRepo.createSchedule({
       doctorId: doc.id,
       branchId: "branch-gebang",
       date: testDate,
@@ -432,17 +473,17 @@ describe("PHASE HR-1: Master SDM, Dokter Multi-Cabang, Jadwal Dokter & Shift Sta
       })
     ).rejects.toThrow(/bentrok dengan jadwal aktif/i);
 
-    // Schedule 4 (Overlapping end): 13:00 - 17:00 -> Reject!
-    await expect(
-      scheduleRepo.createSchedule({
-        doctorId: doc.id,
-        branchId: "branch-gebang",
-        date: testDate,
-        startTime: "13:00",
-        endTime: "17:00",
-        status: ScheduleStatus.ACTIVE
-      })
-    ).rejects.toThrow(/bentrok dengan jadwal aktif/i);
+    // Saving another shift in the same branch/day replaces the existing schedule.
+    const replacement = await scheduleRepo.createSchedule({
+      doctorId: doc.id,
+      branchId: "branch-gebang",
+      date: testDate,
+      startTime: "13:00",
+      endTime: "17:00",
+      status: ScheduleStatus.ACTIVE
+    });
+    expect(replacement.id).toBe(firstSchedule.id);
+    expect(replacement.startTime).toBe("13:00");
   });
 
   it("Test 24: Non-overlapping schedules for the same doctor on the same date are ALLOWED", async () => {
