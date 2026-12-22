@@ -161,19 +161,12 @@ describe("Security Audit: Doctor Schedules RLS & Multi-Branch Isolation", () => 
       error: null
     });
 
-    // Mock Supabase from("doctor_schedules").insert(...) to simulate RLS rejection 42501
-    const mockSingle = vi.fn().mockResolvedValue({
+    const mockRpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({
       data: null,
       error: {
         code: "42501",
         message: "new row violates row-level security policy for table doctor_schedules"
       }
-    });
-    const mockSelect = vi.fn().mockReturnValue({ single: mockSingle });
-    const mockInsert = vi.fn().mockReturnValue({ select: mockSelect });
-
-    vi.spyOn(supabaseLib.supabase, "from").mockReturnValue({
-      insert: mockInsert
     } as any);
 
     // The repository MUST throw the error and NOT falsely return a saved schedule
@@ -191,6 +184,108 @@ describe("Security Audit: Doctor Schedules RLS & Multi-Branch Isolation", () => 
         null
       )
     ).rejects.toThrow(/Akses ditolak.*42501/);
+    expect(mockRpc).toHaveBeenCalledWith("save_doctor_schedule", expect.objectContaining({
+      p_doctor_id: "11111111-1111-1111-1111-111111111111",
+      p_branch_id: "22222222-2222-2222-2222-222222222222",
+      p_date: "2026-10-12",
+      p_create_if_missing: true
+    }));
+  });
+
+  it("writes a newly created schedule through the Supabase upsert RPC", async () => {
+    vi.spyOn(supabaseLib, "isSupabaseConfigured", "get").mockReturnValue(true);
+    vi.spyOn(supabaseLib.supabase.auth, "getSession").mockResolvedValue({
+      data: {
+        session: {
+          access_token: "real-jwt-token-12345",
+          user: { id: "auth-user-123" } as any
+        } as any
+      },
+      error: null
+    });
+
+    vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({
+      data: {
+        id: "33333333-3333-3333-3333-333333333333",
+        doctor_id: "11111111-1111-1111-1111-111111111111",
+        branch_id: "22222222-2222-2222-2222-222222222222",
+        date: "2026-10-12",
+        start_time: "08:00",
+        end_time: "14:00",
+        status: ScheduleStatus.ACTIVE,
+        notes: null,
+        created_at: "2026-10-01T00:00:00.000Z",
+        updated_at: "2026-10-01T00:00:00.000Z"
+      },
+      error: null
+    } as any);
+
+    const created = await scheduleRepo.createSchedule(
+      {
+        doctorId: "11111111-1111-1111-1111-111111111111",
+        branchId: "22222222-2222-2222-2222-222222222222",
+        date: "2026-10-12",
+        startTime: "08:00",
+        endTime: "14:00",
+        status: ScheduleStatus.ACTIVE
+      },
+      UserRole.SUPER_ADMIN,
+      null
+    );
+
+    expect(created.id).toBe("33333333-3333-3333-3333-333333333333");
+    expect(created.syncStatus).toBe("SYNCED");
+    expect(created.isLocalOnly).toBe(false);
+  });
+
+  it("writes edited schedule fields through the same Supabase upsert RPC", async () => {
+    vi.spyOn(supabaseLib, "isSupabaseConfigured", "get").mockReturnValue(true);
+    vi.spyOn(supabaseLib.supabase.auth, "getSession").mockResolvedValue({
+      data: {
+        session: {
+          access_token: "real-jwt-token-12345",
+          user: { id: "auth-user-123" } as any
+        } as any
+      },
+      error: null
+    });
+
+    const existingRow = {
+      id: "33333333-3333-3333-3333-333333333333",
+      doctor_id: "11111111-1111-1111-1111-111111111111",
+      branch_id: "22222222-2222-2222-2222-222222222222",
+      date: "2026-10-12",
+      start_time: "08:00",
+      end_time: "14:00",
+      status: ScheduleStatus.ACTIVE,
+      notes: null,
+      created_at: "2026-10-01T00:00:00.000Z",
+      updated_at: "2026-10-01T00:00:00.000Z"
+    };
+    const mockSingle = vi.fn().mockResolvedValue({ data: existingRow, error: null });
+    const mockEq = vi.fn().mockReturnValue({ single: mockSingle });
+    const mockSelect = vi.fn().mockReturnValue({ eq: mockEq });
+    vi.spyOn(supabaseLib.supabase, "from").mockReturnValue({ select: mockSelect } as any);
+    const mockRpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({
+      data: { ...existingRow, start_time: "09:00" },
+      error: null
+    } as any);
+
+    const updated = await scheduleRepo.updateSchedule(
+      existingRow.id,
+      { startTime: "09:00" },
+      UserRole.SUPER_ADMIN,
+      null
+    );
+
+    expect(updated.startTime).toBe("09:00");
+    expect(updated.syncStatus).toBe("SYNCED");
+    expect(mockRpc).toHaveBeenCalledWith("save_doctor_schedule", expect.objectContaining({
+      p_schedule_id: existingRow.id,
+      p_start_time: "09:00",
+      p_end_time: "14:00",
+      p_create_if_missing: false
+    }));
   });
 
   // --------------------------------------------------------------------------
