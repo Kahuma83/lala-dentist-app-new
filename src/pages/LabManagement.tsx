@@ -156,25 +156,29 @@ export const LabManagement: React.FC = () => {
     [treatmentJobs]
   );
   const serviceById = useMemo(() => new Map(services.map((service) => [service.id, service])), [services]);
-  const gipalInsertionCandidates = useMemo(() => {
-    if (!gipalCaseToLink) return [];
-    const printTreatment = treatmentJobs.find(
-      (treatment) => treatment.id === gipalCaseToLink.printTreatmentJobId
-    );
+  const findGipalInsertionCandidates = (gipalCase: GipalCase, completedOnly = false) => {
+    const printTreatment = treatmentById.get(gipalCase.printTreatmentJobId);
     return treatmentJobs.filter((treatment) =>
-      treatment.patientId === gipalCaseToLink.patientId
-      && treatment.branchId === gipalCaseToLink.branchId
-      && treatment.id !== gipalCaseToLink.printTreatmentJobId
+      treatment.patientId === gipalCase.patientId
+      && treatment.branchId === gipalCase.branchId
+      && treatment.id !== gipalCase.printTreatmentJobId
       && treatment.visitId !== printTreatment?.visitId
       && isGipalInsertionService(
         treatment.serviceNameSnapshot || serviceById.get(treatment.serviceId)?.name || ""
       )
-      && treatment.status !== "DIBATALKAN"
+      && treatment.status !== TreatmentJobStatus.DIBATALKAN
+      && (!completedOnly
+        || treatment.status === TreatmentJobStatus.SELESAI
+        || treatment.status === TreatmentJobStatus.DISERAHKAN)
       && !gipalCases.some((item) =>
-        item.insertionTreatmentJobId === treatment.id && item.id !== gipalCaseToLink.id
+        item.insertionTreatmentJobId === treatment.id && item.id !== gipalCase.id
       )
     );
-  }, [gipalCaseToLink, treatmentJobs, serviceById, gipalCases]);
+  };
+  const gipalInsertionCandidates = useMemo(() => {
+    if (!gipalCaseToLink) return [];
+    return findGipalInsertionCandidates(gipalCaseToLink, true);
+  }, [gipalCaseToLink, treatmentJobs, treatmentById, serviceById, gipalCases]);
   const activeGipalCases = useMemo(
     () => gipalCases.filter((gipalCase) => {
       if (!gipalCase.insertionTreatmentJobId) return true;
@@ -872,6 +876,10 @@ export const LabManagement: React.FC = () => {
                 && (insertionBooking.status === "PENDING" || insertionBooking.status === "CONFIRMED")
                 ? insertionBooking
                 : null;
+              const completedInsertionCandidates = findGipalInsertionCandidates(gipalCase, true);
+              const hasCompletedInsertion = completedInsertionCandidates.length > 0;
+              const hasExistingInsertion = findGipalInsertionCandidates(gipalCase).length > 0;
+              const insertionBookingCompleted = insertionBooking?.status === "COMPLETED";
               return (
                 <div key={gipalCase.id} className="flex flex-col gap-2 rounded-lg border border-violet-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="text-xs">
@@ -893,21 +901,48 @@ export const LabManagement: React.FC = () => {
                             minute: "2-digit",
                             hourCycle: "h23"
                           }).format(new Date(activeInsertionBooking.bookingDateTime))} WIB`
+                          : insertionBookingCompleted
+                            ? "Kunjungan Insersi selesai · tindakan belum tertaut"
                           : labReady
                             ? "Hasil dan nota lab diterima · menunggu tanggal pasien"
                             : "Menunggu hasil dan nota lab diterima"}
                     </p>
                   </div>
                   {!gipalCase.insertionTreatmentJobId && !activeInsertionBooking && labReady && (
-                    <button
-                      type="button"
-                      onClick={() => navigate(
-                        `${currentUser?.role === UserRole.SUPER_ADMIN ? "/super-admin" : "/branch-admin"}/bookings?gipalCaseId=${encodeURIComponent(gipalCase.id)}`
-                      )}
-                      className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-[11px] font-semibold text-violet-800 hover:bg-violet-100"
-                    >
-                      Jadwalkan Insersi
-                    </button>
+                    hasCompletedInsertion ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGipalInsertionTreatmentId(
+                            completedInsertionCandidates.length === 1
+                              ? completedInsertionCandidates[0].id
+                              : ""
+                          );
+                          setGipalCaseToLink(gipalCase);
+                        }}
+                        className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-[11px] font-semibold text-violet-800 hover:bg-violet-100"
+                      >
+                        Hubungkan Insersi Selesai
+                      </button>
+                    ) : hasExistingInsertion ? (
+                      <span className="text-[11px] font-medium text-violet-800">
+                        Insersi sudah tercatat · menunggu selesai
+                      </span>
+                    ) : insertionBookingCompleted ? (
+                      <span className="text-[11px] font-medium text-amber-800">
+                        Kunjungan selesai, tetapi tindakan Insersi belum tercatat
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => navigate(
+                          `${currentUser?.role === UserRole.SUPER_ADMIN ? "/super-admin" : "/branch-admin"}/bookings?gipalCaseId=${encodeURIComponent(gipalCase.id)}`
+                        )}
+                        className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-[11px] font-semibold text-violet-800 hover:bg-violet-100"
+                      >
+                        Jadwalkan Insersi
+                      </button>
+                    )
                   )}
                 </div>
               );
