@@ -836,6 +836,14 @@ export interface LabRepository {
     insertionInvoiceItemId: string;
   }): Promise<GipalCase>;
   linkGipalInsertion(caseId: string, treatmentJobId: string): Promise<GipalCase>;
+  recordCompletedGipalInsertion(data: {
+    caseId: string;
+    doctorId: string;
+    completedAt: string;
+    reason: string;
+    patientApprovalConfirmed: boolean;
+    actor: { id: string; name: string; role: UserRole };
+  }): Promise<GipalCase>;
   getLabOrderPayments(orderIds?: string[]): Promise<LabOrderPayment[]>;
   createLabOrder(data: {
     treatmentJobId: string;

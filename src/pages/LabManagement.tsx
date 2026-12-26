@@ -31,10 +31,38 @@ import {
 } from "../types/domain";
 import { getLabPatientDisplayName } from "../utils/labPatientDisplayName";
 import { isGipalInsertionService } from "../utils/gipal";
+import { getOperationalDateString } from "../utils/dateUtils";
 import { useRouter } from "../components/Router";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const rupiah = (amount: number) => `Rp ${Math.max(0, amount).toLocaleString("id-ID")}`;
+
+const toWibDateTimeInputValue = (value: string) => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(date);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value || "";
+  return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}`;
+};
+
+const wibDateTimeInputToIso = (value: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) {
+    throw new Error("Tanggal dan waktu tindakan wajib diisi dengan benar.");
+  }
+  const date = new Date(`${value}:00+07:00`);
+  if (Number.isNaN(date.getTime())) {
+    throw new Error("Tanggal dan waktu tindakan tidak valid.");
+  }
+  return date.toISOString();
+};
 
 const STATUS_LABELS: Record<LabOrderStatus, string> = {
   ORDERED: "Order dibuat",
@@ -58,6 +86,7 @@ export const LabManagement: React.FC = () => {
     setSelectedBranchId,
     branches,
     patients,
+    doctors,
     visits,
     bookings,
     queueItems,
@@ -88,6 +117,10 @@ export const LabManagement: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [gipalCaseToLink, setGipalCaseToLink] = useState<GipalCase | null>(null);
   const [gipalInsertionTreatmentId, setGipalInsertionTreatmentId] = useState("");
+  const [gipalCaseToCorrect, setGipalCaseToCorrect] = useState<GipalCase | null>(null);
+  const [gipalCorrectionCompletedAt, setGipalCorrectionCompletedAt] = useState("");
+  const [gipalCorrectionReason, setGipalCorrectionReason] = useState("");
+  const [gipalCorrectionAttested, setGipalCorrectionAttested] = useState(false);
 
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
   const [selectedTreatmentId, setSelectedTreatmentId] = useState("");
@@ -179,6 +212,27 @@ export const LabManagement: React.FC = () => {
     if (!gipalCaseToLink) return [];
     return findGipalInsertionCandidates(gipalCaseToLink, true);
   }, [gipalCaseToLink, treatmentJobs, treatmentById, serviceById, gipalCases]);
+  const findGipalInsertionBooking = (gipalCase: GipalCase) => {
+    const directlyLinked = bookings.find((booking) => booking.id === gipalCase.insertionBookingId);
+    if (directlyLinked) return directlyLinked;
+    const linkedBookings = bookings.filter((booking) => booking.gipalCaseId === gipalCase.id);
+    return linkedBookings.length === 1 ? linkedBookings[0] : undefined;
+  };
+  const gipalCorrectionBooking = gipalCaseToCorrect
+    ? findGipalInsertionBooking(gipalCaseToCorrect)
+    : undefined;
+  const gipalCorrectionVisits = gipalCorrectionBooking
+    ? visits.filter((visit) => visit.bookingId === gipalCorrectionBooking.id)
+    : [];
+  const gipalCorrectionVisit = gipalCorrectionVisits.length === 1
+    ? gipalCorrectionVisits[0]
+    : undefined;
+  const gipalCorrectionDoctor = gipalCorrectionVisit?.doctorId
+    ? doctors.find((doctor) => doctor.id === gipalCorrectionVisit.doctorId)
+    : undefined;
+  const gipalCorrectionPatient = gipalCaseToCorrect
+    ? patients.find((patient) => patient.id === gipalCaseToCorrect.patientId)
+    : undefined;
   const activeGipalCases = useMemo(
     () => gipalCases.filter((gipalCase) => {
       if (!gipalCase.insertionTreatmentJobId) return true;
@@ -579,6 +633,122 @@ export const LabManagement: React.FC = () => {
     }
   };
 
+  const openGipalInsertionCorrection = (gipalCase: GipalCase) => {
+    const booking = findGipalInsertionBooking(gipalCase);
+    const matchingVisits = booking
+      ? visits.filter((visit) => visit.bookingId === booking.id)
+      : [];
+    if (
+      !booking
+      || booking.status !== "COMPLETED"
+      || matchingVisits.length !== 1
+      || matchingVisits[0].visitStatus !== "COMPLETED"
+      || !matchingVisits[0].doctorId
+      || !doctors.some((doctor) => doctor.id === matchingVisits[0].doctorId)
+    ) {
+      setActionError("Koreksi memerlukan satu booking Insersi selesai yang tertaut tepat ke satu kunjungan.");
+      return;
+    }
+    setActionError(null);
+    setGipalCorrectionCompletedAt(toWibDateTimeInputValue(matchingVisits[0].visitDateTime));
+    setGipalCorrectionReason("");
+    setGipalCorrectionAttested(false);
+    setGipalCaseToCorrect(gipalCase);
+  };
+
+  const handleRecordCompletedGipalInsertion = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (
+      currentUser?.role !== UserRole.SUPER_ADMIN
+      || !gipalCaseToCorrect
+      || !gipalCorrectionVisit?.doctorId
+      || !gipalCorrectionDoctor
+      || !gipalCorrectionBooking
+    ) {
+      setActionError("Kunjungan selesai dan dokter yang tercatat harus tersedia untuk koreksi.");
+      return;
+    }
+
+    const reason = gipalCorrectionReason.trim();
+    if (reason.length < 10 || reason.length > 1000) {
+      setActionError("Alasan koreksi wajib diisi 10 sampai 1000 karakter.");
+      return;
+    }
+    if (!gipalCorrectionAttested) {
+      setActionError("Konfirmasi tindakan dan persetujuan pasien wajib dicentang.");
+      return;
+    }
+
+    let completedAt: string;
+    try {
+      completedAt = wibDateTimeInputToIso(gipalCorrectionCompletedAt);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Tanggal tindakan tidak valid.");
+      return;
+    }
+    if (getOperationalDateString(completedAt) !== getOperationalDateString(gipalCorrectionVisit.visitDateTime)) {
+      setActionError("Tanggal tindakan harus sama dengan tanggal kunjungan Insersi.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    setActionError(null);
+    try {
+      const correctedCase = await repos.lab.recordCompletedGipalInsertion({
+        caseId: gipalCaseToCorrect.id,
+        doctorId: gipalCorrectionDoctor.id,
+        completedAt,
+        reason,
+        patientApprovalConfirmed: gipalCorrectionAttested,
+        actor: {
+          id: currentUser.id,
+          name: currentUser.name || "Super Admin",
+          role: currentUser.role
+        }
+      });
+      setGipalCases((current) => current.map((item) =>
+        item.id === correctedCase.id ? correctedCase : item
+      ));
+      setGipalCaseToCorrect(null);
+      setGipalCorrectionReason("");
+      setGipalCorrectionAttested(false);
+      setSuccessMessage("Catatan Insersi GIPAL selesai berhasil dibuat dan ditautkan ke invoice paket.");
+      try {
+        await refreshData();
+        await loadOrders();
+      } catch (error) {
+        setActionError(
+          `Catatan Insersi berhasil diperbaiki, tetapi data terbaru gagal dimuat: ${
+            error instanceof Error ? error.message : "kesalahan tidak diketahui"
+          }`
+        );
+      }
+
+      if (correctedCase.insertionTreatmentJobId) {
+        try {
+          const accruals = await compRepo.calculateAndAccrueForTreatment(
+            correctedCase.insertionTreatmentJobId
+          );
+          if (accruals.length > 0) {
+            setSuccessMessage(
+              `Catatan Insersi berhasil diperbaiki; ${accruals.length} akrual insentif berhasil dihitung.`
+            );
+          }
+        } catch (error) {
+          setActionError(
+            `Catatan Insersi berhasil diperbaiki, tetapi akrual insentif belum dihitung: ${
+              error instanceof Error ? error.message : "kesalahan tidak diketahui"
+            }`
+          );
+        }
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Gagal mencatat koreksi Insersi GIPAL.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const openInvoiceForm = (order: LabOrder) => {
     setActionError(null);
     setInvoiceOrder(order);
@@ -864,9 +1034,7 @@ export const LabManagement: React.FC = () => {
                 ? treatmentById.get(gipalCase.insertionTreatmentJobId)
                 : null;
               const invoice = labInvoices.find((item) => item.id === gipalCase.invoiceId);
-              const insertionBooking = bookings.find((item) =>
-                item.id === gipalCase.insertionBookingId
-              );
+              const insertionBooking = findGipalInsertionBooking(gipalCase);
               const printOrder = orders.find((order) =>
                 order.treatmentJobId === gipalCase.printTreatmentJobId
               );
@@ -929,9 +1097,19 @@ export const LabManagement: React.FC = () => {
                         Insersi sudah tercatat · menunggu selesai
                       </span>
                     ) : insertionBookingCompleted ? (
-                      <span className="text-[11px] font-medium text-amber-800">
-                        Kunjungan selesai, tetapi tindakan Insersi belum tercatat
-                      </span>
+                      currentUser?.role === UserRole.SUPER_ADMIN ? (
+                        <button
+                          type="button"
+                          onClick={() => openGipalInsertionCorrection(gipalCase)}
+                          className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                        >
+                          Koreksi: Catat Insersi Selesai
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-medium text-amber-800">
+                          Kunjungan selesai, tetapi tindakan Insersi belum tercatat
+                        </span>
+                      )
                     ) : (
                       <button
                         type="button"
@@ -1523,6 +1701,103 @@ export const LabManagement: React.FC = () => {
               <button type="button" onClick={() => setGipalCaseToLink(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs">Batal</button>
               <button disabled={isSubmitting || !gipalInsertionTreatmentId} className="rounded-lg bg-violet-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
                 {isSubmitting ? "Menghubungkan..." : "Hubungkan"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {gipalCaseToCorrect && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={handleRecordCompletedGipalInsertion}
+            className="w-full max-w-lg space-y-4 rounded-xl bg-white p-5 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">Koreksi Catatan Insersi GIPAL</h3>
+              <button
+                type="button"
+                onClick={() => setGipalCaseToCorrect(null)}
+                className="text-slate-500"
+              >
+                Tutup
+              </button>
+            </div>
+            <p className="rounded-lg bg-amber-50 p-3 text-[11px] leading-5 text-amber-950">
+              Gunakan hanya bila tindakan benar-benar telah dilakukan pada kunjungan ini tetapi catatan
+              tindakannya tertinggal. Koreksi membuat catatan klinis selesai dan menautkan item Insersi
+              paket; tidak membuat booking, invoice, atau tagihan baru.
+            </p>
+            <div className="rounded-lg border border-slate-200 p-3 text-xs text-slate-700">
+              <p><span className="font-semibold">Pasien:</span> {gipalCorrectionPatient?.fullName || gipalCorrectionPatient?.name || "Pasien"}</p>
+              <p className="mt-1">
+                <span className="font-semibold">Dokter pada kunjungan:</span>{" "}
+                {gipalCorrectionDoctor?.name || "Dokter tidak ditemukan"}
+              </p>
+            </div>
+            {gipalCorrectionVisit?.doctorId && gipalCorrectionDoctor ? (
+              <>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Tanggal dan waktu tindakan selesai (WIB)
+                  <input
+                    type="datetime-local"
+                    value={gipalCorrectionCompletedAt}
+                    onChange={(event) => setGipalCorrectionCompletedAt(event.target.value)}
+                    max={toWibDateTimeInputValue(new Date().toISOString())}
+                    required
+                    className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal"
+                  />
+                </label>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Alasan koreksi
+                  <textarea
+                    value={gipalCorrectionReason}
+                    onChange={(event) => setGipalCorrectionReason(event.target.value)}
+                    minLength={10}
+                    maxLength={1000}
+                    required
+                    rows={3}
+                    className="mt-1 w-full rounded-lg border border-slate-200 p-2 font-normal"
+                    placeholder="Jelaskan mengapa catatan tindakan Insersi tertinggal."
+                  />
+                </label>
+                <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-3 text-[11px] leading-5 text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={gipalCorrectionAttested}
+                    onChange={(event) => setGipalCorrectionAttested(event.target.checked)}
+                    required
+                    className="mt-1"
+                  />
+                  <span>
+                    Saya memastikan Insersi benar-benar dilakukan oleh dokter yang tercatat pada
+                    kunjungan, pada tanggal/waktu di atas, dan pasien menyetujui tindakan tersebut.
+                  </span>
+                </label>
+              </>
+            ) : (
+              <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                Dokter atau kunjungan selesai tidak dapat dipastikan dari data booking. Koreksi tidak dapat dilanjutkan.
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setGipalCaseToCorrect(null)}
+                className="rounded-lg border border-slate-200 px-3 py-2 text-xs"
+              >
+                Batal
+              </button>
+              <button
+                disabled={
+                  isSubmitting
+                  || !gipalCorrectionVisit?.doctorId
+                  || !gipalCorrectionDoctor
+                  || !gipalCorrectionAttested
+                  || gipalCorrectionReason.trim().length < 10
+                }
+                className="rounded-lg bg-amber-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {isSubmitting ? "Mencatat koreksi..." : "Catat sebagai selesai"}
               </button>
             </div>
           </form>
