@@ -58,7 +58,7 @@ import {
 } from "../utils/branchRMSettings";
 import { calculatePayrollTax } from "../utils/payrollTax";
 import { getDoctorShareBaseAmount } from "../utils/labCompensation";
-import { isGipalPrintService } from "../utils/gipal";
+import { isGipalInsertionService, isGipalPrintService } from "../utils/gipal";
 import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
 import { isStaffOnInternshipAssignment } from "../utils/staffInternshipEligibility";
 import {
@@ -10803,6 +10803,124 @@ export class MockLabRepository implements LabRepository {
     invoiceItem.treatmentJobId = treatmentJobId;
     gipalCase.insertionTreatmentJobId = treatmentJobId;
     gipalCase.updatedAt = AppClock.nowISO();
+    return { ...gipalCase };
+  }
+
+  async recordCompletedGipalInsertion(data: {
+    caseId: string;
+    doctorId: string;
+    completedAt: string;
+    reason: string;
+    patientApprovalConfirmed: boolean;
+    actor: { id: string; name: string; role: UserRole };
+  }): Promise<GipalCase> {
+    const gipalCase = this.gipalCases.find((item) => item.id === data.caseId);
+    const booking = gipalCase?.insertionBookingId
+      ? db.bookings.find((item) => item.id === gipalCase.insertionBookingId)
+      : db.bookings.find((item) => item.gipalCaseId === data.caseId && item.status === "COMPLETED");
+    const matchingVisits = booking
+      ? db.visits.filter((item) => item.bookingId === booking.id)
+      : [];
+    const visit = matchingVisits.length === 1 ? matchingVisits[0] : undefined;
+    const invoice = gipalCase && db.invoices.find((item) => item.id === gipalCase.invoiceId);
+    const insertionItem = gipalCase && db.invoiceItems.find((item) =>
+      item.id === gipalCase.insertionInvoiceItemId && item.invoiceId === gipalCase.invoiceId
+    );
+    const service = insertionItem && db.services.find((item) => item.id === insertionItem.serviceId);
+    const doctor = db.doctors.find((item) => item.id === data.doctorId);
+    const reason = data.reason.trim();
+    const completedAtDate = new Date(data.completedAt);
+
+    if (data.actor.role !== UserRole.SUPER_ADMIN) {
+      throw new Error("Hanya Super Admin yang dapat mengoreksi catatan Insersi GIPAL.");
+    }
+    if (!data.actor.id || !data.actor.name.trim()) {
+      throw new Error("Identitas Super Admin untuk audit koreksi tidak tersedia.");
+    }
+    if (!gipalCase || !booking || !visit || !invoice || !insertionItem || !service || !doctor) {
+      throw new Error("Kasus, booking, kunjungan, invoice, layanan, atau dokter Insersi GIPAL tidak ditemukan.");
+    }
+    if (
+      gipalCase.insertionTreatmentJobId
+      || booking.status !== "COMPLETED"
+      || booking.patientId !== gipalCase.patientId
+      || booking.branchId !== gipalCase.branchId
+      || (booking.gipalCaseId && booking.gipalCaseId !== gipalCase.id)
+      || db.bookings.some((item) =>
+        item.gipalCaseId === gipalCase.id
+        && (item.status === "PENDING" || item.status === "CONFIRMED")
+      )
+      || !booking.plannedTreatments?.some((planned) => planned.serviceId === service.id)
+      || visit.visitStatus !== "COMPLETED"
+      || visit.patientId !== gipalCase.patientId
+      || visit.branchId !== gipalCase.branchId
+      || visit.doctorId !== data.doctorId
+      || visit.externalDoctorId
+      || Number.isNaN(completedAtDate.getTime())
+      || completedAtDate.getTime() > new Date(AppClock.nowISO()).getTime()
+      || getOperationalDateString(data.completedAt) !== getOperationalDateString(visit.visitDateTime)
+      || invoice.status === InvoiceStatus.CANCELLED
+      || insertionItem.treatmentJobId
+      || !service.isActive
+      || !isGipalInsertionService(service.name)
+      || reason.length < 10
+      || reason.length > 1000
+      || !data.patientApprovalConfirmed
+      || db.treatmentJobs.some((item) =>
+        item.visitId === visit.id && item.serviceId === service.id
+      )
+    ) {
+      throw new Error("Data koreksi tidak sesuai dengan booking Insersi GIPAL yang selesai atau belum memenuhi syarat.");
+    }
+
+    const now = AppClock.nowISO();
+    const tariff = db.tariffs.find((item) =>
+      item.branchId === gipalCase.branchId && item.serviceId === service.id && item.isActive
+    );
+    const treatment: TreatmentJob = {
+      id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `treatment-job-${Date.now()}`,
+      visitId: visit.id,
+      patientId: gipalCase.patientId,
+      branchId: gipalCase.branchId,
+      doctorId: doctor.id,
+      assignedDoctorId: doctor.id,
+      serviceId: service.id,
+      status: TreatmentJobStatus.SELESAI,
+      serviceNameSnapshot: service.name,
+      doctorNameSnapshot: doctor.name,
+      priceSnapshot: tariff?.customPrice ?? service.basePrice,
+      patientApprovalMethod: "VERBAL",
+      patientApprovedAt: data.completedAt,
+      patientApprovedBy: data.actor.id,
+      estimatedDurationMinutes: service.estimatedDurationMinutes,
+      notes: `Koreksi retrospektif GIPAL: ${reason}`,
+      createdAt: now,
+      completedAt: data.completedAt,
+      updatedAt: now
+    };
+    const activity: TreatmentActivity = {
+      id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `treatment-activity-${Date.now()}`,
+      treatmentId: treatment.id,
+      actorId: data.actor.id,
+      actorRole: data.actor.role,
+      actorNameSnapshot: data.actor.name,
+      activityType: TreatmentActivityType.COMPLETED,
+      activityAt: now,
+      branchId: gipalCase.branchId,
+      notes: `Koreksi retrospektif GIPAL. Tanggal tindakan: ${data.completedAt}. Alasan: ${reason}`
+    };
+
+    booking.gipalCaseId = gipalCase.id;
+    db.treatmentJobs.push(treatment);
+    db.treatmentActivities.push(activity);
+    insertionItem.treatmentJobId = treatment.id;
+    gipalCase.insertionTreatmentJobId = treatment.id;
+    gipalCase.updatedAt = now;
+    db.saveToStorage();
     return { ...gipalCase };
   }
 

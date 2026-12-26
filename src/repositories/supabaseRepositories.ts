@@ -11459,6 +11459,29 @@ export class SupabaseLabRepository implements LabRepository {
     return this.mapGipalCase(row);
   }
 
+  async recordCompletedGipalInsertion(data: {
+    caseId: string;
+    doctorId: string;
+    completedAt: string;
+    reason: string;
+    patientApprovalConfirmed: boolean;
+    actor: { id: string; name: string; role: UserRole };
+  }): Promise<GipalCase> {
+    ensureSupabaseConnected();
+    const { data: row, error } = await supabase.rpc("record_completed_gipal_insertion_correction", {
+      p_case_id: data.caseId,
+      p_doctor_id: data.doctorId,
+      p_completed_at: data.completedAt,
+      p_reason: data.reason,
+      p_patient_approval_confirmed: data.patientApprovalConfirmed
+    });
+    const result = Array.isArray(row) ? row[0] : row;
+    if (error || !result) {
+      throw new Error(`Gagal mencatat koreksi Insersi GIPAL: ${error?.message || "respons kosong"}`);
+    }
+    return this.mapGipalCase(result);
+  }
+
   async getLabOrderPayments(orderIds?: string[]): Promise<LabOrderPayment[]> {
     ensureSupabaseConnected();
     if (orderIds && orderIds.length === 0) return [];
