@@ -136,6 +136,32 @@ describe("isLabOrderResolved", () => {
     }, TreatmentJobStatus.SELESAI)).toBe(false);
   });
 
+  it("archives a received GIPAL print order after its linked insertion is completed", () => {
+    const receivedOrder = {
+      status: "RECEIVED" as const,
+      invoiceReceivedAt: "2026-12-22T02:00:00.000Z"
+    };
+
+    expect(isLabOrderResolved(
+      receivedOrder,
+      TreatmentJobStatus.MENUNGGU_LAB,
+      0,
+      true
+    )).toBe(true);
+    expect(isLabOrderResolved(
+      receivedOrder,
+      TreatmentJobStatus.MENUNGGU_LAB,
+      500000,
+      true
+    )).toBe(false);
+    expect(isLabOrderResolved(
+      { ...receivedOrder, invoiceReceivedAt: null },
+      TreatmentJobStatus.MENUNGGU_LAB,
+      0,
+      true
+    )).toBe(false);
+  });
+
   it("archives cancelled orders only when no patient balance remains", () => {
     expect(isLabOrderResolved({
       status: "CANCELLED",

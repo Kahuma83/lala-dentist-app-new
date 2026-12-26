@@ -321,11 +321,22 @@ export const LabManagement: React.FC = () => {
       const patientOutstanding = treatment
         ? patientOutstandingByVisit.get(treatment.visitId) || 0
         : 0;
-      if (isLabOrderResolved(order, treatment?.status, patientOutstanding)) history.push(order);
-      else active.push(order);
+      const gipalCase = gipalCases.find(
+        (item) => item.printTreatmentJobId === order.treatmentJobId
+      );
+      const insertionTreatment = gipalCase?.insertionTreatmentJobId
+        ? treatmentById.get(gipalCase.insertionTreatmentJobId)
+        : null;
+      const completedGipalInsertion = insertionTreatment?.status === TreatmentJobStatus.SELESAI
+        || insertionTreatment?.status === TreatmentJobStatus.DISERAHKAN;
+      if (isLabOrderResolved(order, treatment?.status, patientOutstanding, completedGipalInsertion)) {
+        history.push(order);
+      } else {
+        active.push(order);
+      }
     }
     return { active, history };
-  }, [orders, treatmentById, patientOutstandingByVisit]);
+  }, [orders, treatmentById, patientOutstandingByVisit, gipalCases]);
 
   const filteredOrders = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("id-ID");
