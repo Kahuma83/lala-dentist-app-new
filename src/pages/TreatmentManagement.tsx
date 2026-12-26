@@ -989,15 +989,6 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   ): Promise<boolean> => {
     if (!canCompleteTreatment(treatment) || !canCompleteNow(treatment) || completingTreatment) return false;
     const completingLabWait = treatment.status === TreatmentJobStatus.MENUNGGU_LAB;
-    if (completingLabWait && !queueItems.some((item) =>
-      item.patientId === treatment.patientId
-      && item.branchId === treatment.branchId
-      && item.doctorId === (treatment.assignedDoctorId || treatment.doctorId)
-      && item.status === "IN_CONSULTATION"
-    )) {
-      setError("Panggil pasien kembali dan mulai konsultasi sebelum menuntaskan tindakan yang menunggu lab.");
-      return false;
-    }
     setCompletingTreatment(true);
     setError(null);
     let treatmentCompleted = false;
@@ -1087,6 +1078,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
             && item.branchId === completedTreatment.branchId
             && item.doctorId === (completedTreatment.assignedDoctorId || completedTreatment.doctorId)))
       );
+      let queueFinished = false;
       if (activeVisitQueue) {
         const currentVisitTreatments = activeVisitQueue.visitId === completedTreatment.visitId
           ? visitTreatments
@@ -1117,11 +1109,11 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
             currentUser?.assignedBranchId,
             currentUser?.id
           );
+          queueFinished = true;
         }
-      } else if (completingLabWait) {
-        throw new Error("Tindakan selesai, tetapi antrean aktif pasien yang kembali tidak ditemukan.");
       } else if (
-        unfinishedTreatments.length === 0
+        !completingLabWait
+        && unfinishedTreatments.length === 0
         && !queueItems.some((item) =>
           item.visitId === completedTreatment.visitId && item.status === "COMPLETED"
         )
@@ -1136,16 +1128,21 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
           ` ${inventoryItems.find((item) => item.itemCode.toUpperCase() === shortage.itemCode.toUpperCase())?.unit || ""}`.trim()
         ).join(", ")}.`
         : "";
-      const completionMessage = unfinishedTreatments.length === 0
+      const visitQueueAlreadyCompleted = queueItems.some((item) =>
+        item.visitId === completedTreatment.visitId && item.status === "COMPLETED"
+      );
+      const visitFinished = unfinishedTreatments.length === 0
+        && (queueFinished || visitQueueAlreadyCompleted);
+      const completionMessage = visitFinished
         ? `Treatment selesai dan antrean ditutup. ${accrualCount} akrual kompensasi dicatat. Tagihan dapat diproses admin.${shortageWarning}${inventoryWarning}`
-        : `Treatment selesai. ${accrualCount} akrual kompensasi dicatat. Selesaikan tindakan lain yang siap dituntaskan sebelum antrean ditutup.${shortageWarning}${inventoryWarning}`;
+        : `Treatment selesai. ${accrualCount} akrual kompensasi dicatat. ${unfinishedTreatments.length > 0 ? "Selesaikan tindakan lain yang siap dituntaskan sebelum antrean ditutup." : "Tagihan dapat diproses admin."}${shortageWarning}${inventoryWarning}`;
       setSuccessMsg(completionMessage);
       await loadData();
       if (accrualError) {
         const compensationError = `Treatment selesai, tetapi akrual kompensasi gagal dicatat: ${accrualError}. Admin dapat mencoba sinkronisasi ulang di menu Kompensasi Dokter.`;
         setError(compensationError);
-        if (unfinishedTreatments.length === 0) onVisitFinished?.(completionMessage, compensationError);
-      } else if (unfinishedTreatments.length === 0) {
+        if (visitFinished) onVisitFinished?.(completionMessage, compensationError);
+      } else if (visitFinished) {
         onVisitFinished?.(completionMessage);
       }
       return true;
@@ -2196,7 +2193,16 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                     <span>Estimasi {treatment.estimatedDurationMinutes || 30} menit</span>
                                     <span>Dibuat {formatActivityDateTime(treatment.createdAt)}</span>
                                     {treatment.startedAt && <span>Mulai {formatActivityDateTime(treatment.startedAt)}</span>}
-                                    {treatment.completedAt && <span>Selesai {formatActivityDateTime(treatment.completedAt)}</span>}
+                                    {(treatment.status === TreatmentJobStatus.SELESAI
+                                      || treatment.status === TreatmentJobStatus.DISERAHKAN)
+                                      && treatment.completedAt && (
+                                      <span>Selesai {formatActivityDateTime(treatment.completedAt)}</span>
+                                    )}
+                                    {treatment.status === TreatmentJobStatus.MENUNGGU_LAB && (
+                                      <span>Menunggu lab sejak {formatActivityDateTime(
+                                        treatment.labRequestedAt || treatment.updatedAt
+                                      )}</span>
+                                    )}
                                   </div>
                                   {currentUser?.role === UserRole.DOCTOR
                                     && treatment.status === TreatmentJobStatus.DALAM_PROSES
