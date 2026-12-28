@@ -181,7 +181,7 @@ type PortalMedicalServicePage = {
 };
 type PortalIncentive = {
   id: string;
-  type: "REFERRAL" | "ASSISTANT_TREATMENT";
+  type: "REFERRAL" | "ASSISTANT_TREATMENT" | "TREATMENT";
   branchName: string;
   accruedAt: string;
   amount: number;
@@ -1334,6 +1334,7 @@ export function AttendancePortal() {
         const accrualRows: Array<{
           id: string;
           rule_id_snapshot: string;
+          rule_type_snapshot: string;
           source_id: string;
           branch_id: string | null;
           amount: number;
@@ -1343,9 +1344,9 @@ export function AttendancePortal() {
         for (let offset = 0; ; offset += pageSize) {
           const { data, error } = await supabase
             .from("compensation_accruals")
-            .select("id,rule_id_snapshot,source_id,branch_id,amount,accrued_at")
+            .select("id,rule_id_snapshot,rule_type_snapshot,source_id,branch_id,amount,accrued_at")
             .eq("staff_id", staffContext!.staffId)
-            .in("rule_id_snapshot", ["STAFF_VISIT_REFERRAL_RP3000_V1", "ASSISTANT_TREATMENT_BASE_V1"])
+            .in("rule_type_snapshot", ["STAFF_VISIT_REFERRAL", "ASSISTANT_TREATMENT", "PERCENTAGE", "FIXED_PER_TREATMENT"])
             .gte("accrued_at", startsAt)
             .lt("accrued_at", endsAt)
             .order("accrued_at", { ascending: false })
@@ -1436,9 +1437,16 @@ export function AttendancePortal() {
             .map((treatment) => treatment.service_name_snapshot?.trim())
             .filter((name): name is string => Boolean(name))
             .join(", ") || null;
+          const type: PortalIncentive["type"] = row.rule_type_snapshot === "STAFF_VISIT_REFERRAL" ||
+            row.rule_id_snapshot === "STAFF_VISIT_REFERRAL_RP3000_V1"
+            ? "REFERRAL"
+            : row.rule_type_snapshot === "ASSISTANT_TREATMENT" ||
+              row.rule_id_snapshot === "ASSISTANT_TREATMENT_BASE_V1"
+              ? "ASSISTANT_TREATMENT"
+              : "TREATMENT";
           return {
             id: row.id,
-            type: row.rule_id_snapshot === "ASSISTANT_TREATMENT_BASE_V1" ? "ASSISTANT_TREATMENT" : "REFERRAL",
+            type,
             branchName: row.branch_id ? branchNames.get(row.branch_id) || "Cabang" : "Cabang",
             accruedAt: row.accrued_at,
             amount: Number(row.amount) || 0,
@@ -2666,9 +2674,9 @@ export function AttendancePortal() {
                       {group.rows.map((row) => (
                         <article className="portal-list-row" key={row.id}>
                           <div>
-                            <strong>{row.patientName ? `Pasien: ${row.patientName}` : row.treatmentName || (row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif referral pasien")}</strong>
+                            <strong>{row.patientName ? `Pasien: ${row.patientName}` : row.treatmentName || (row.type === "REFERRAL" ? "Insentif referral pasien" : row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif tindakan")}</strong>
                             <span>
-                              {row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif referral pasien"}
+                              {row.type === "REFERRAL" ? "Insentif referral pasien" : row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif tindakan"}
                               {row.treatmentName && row.patientName ? ` · ${row.treatmentName}` : ""}
                               {" · "}{row.branchName}
                             </span>

@@ -26,7 +26,10 @@ describe("employee portal navigation and row-level access", () => {
     }
     expect(portal).toContain('(id !== "incentives" || staffContext.role === "BRANCH_ADMIN" || staffContext.role === "DOCTOR_ASSISTANT")');
     expect(portal).toContain('.eq("staff_id", staffContext!.staffId)');
-    expect(portal).toContain('"STAFF_VISIT_REFERRAL_RP3000_V1", "ASSISTANT_TREATMENT_BASE_V1"');
+    expect(portal).toContain('"STAFF_VISIT_REFERRAL", "ASSISTANT_TREATMENT", "PERCENTAGE", "FIXED_PER_TREATMENT"');
+    expect(portal).toContain('row.rule_type_snapshot === "STAFF_VISIT_REFERRAL"');
+    expect(portal).toContain('row.rule_type_snapshot === "ASSISTANT_TREATMENT"');
+    expect(portal).toContain('"Insentif tindakan"');
     expect(portal).not.toContain('label: "Profil"');
     expect(portal).toContain('<details className="account-menu">');
     expect(portal).toContain("<Settings aria-hidden=\"true\" />");
