@@ -33,9 +33,18 @@ export function getNotArrivedDoctorBookings(
   visits: PatientVisit[]
 ): Booking[] {
   const checkedInBookingIds = getCheckedInBookingIds(queueItems, visits);
+  const completedVisitBookingIds = new Set(
+    visits
+      .filter(
+        (visit): visit is PatientVisit & { bookingId: string } =>
+          visit.visitStatus === VisitStatus.COMPLETED && visit.bookingId !== null
+      )
+      .map((visit) => visit.bookingId)
+  );
   return bookings.filter(
     (booking) =>
       booking.status !== BookingStatus.COMPLETED &&
-      !checkedInBookingIds.has(booking.id)
+      !checkedInBookingIds.has(booking.id) &&
+      !completedVisitBookingIds.has(booking.id)
   );
 }

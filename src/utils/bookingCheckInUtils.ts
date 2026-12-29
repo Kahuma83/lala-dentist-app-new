@@ -7,12 +7,6 @@ export function getCheckedInBookingIds(
   const ids = new Set<string>();
   const visitsById = new Map(visits.map((visit) => [visit.id, visit]));
 
-  visits.forEach((visit) => {
-    if (visit.bookingId && visit.visitStatus !== VisitStatus.CANCELLED) {
-      ids.add(visit.bookingId);
-    }
-  });
-
   queueItems.forEach((queueItem) => {
     if (queueItem.status === QueueStatus.CANCELLED) return;
     if (queueItem.bookingId) ids.add(queueItem.bookingId);

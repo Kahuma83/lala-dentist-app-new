@@ -109,7 +109,7 @@ describe("doctor dashboard booking status", () => {
     ]);
   });
 
-  it("does not label bookings with an active visit as not arrived when queue data is absent", () => {
+  it("keeps a booking visible when its visit exists but no active queue is available", () => {
     const activeVisit = {
       id: "active-visit",
       patientId: "patient-active-visit-booking",
@@ -122,10 +122,11 @@ describe("doctor dashboard booking status", () => {
       updatedAt: ""
     } as PatientVisit;
 
+    expect(getCheckedInBookingIds([], [activeVisit])).toEqual(new Set());
     expect(getNotArrivedDoctorBookings(
       [makeBooking("active-visit-booking", BookingStatus.CONFIRMED)],
       [],
       [activeVisit]
-    )).toEqual([]);
+    ).map((booking) => booking.id)).toEqual(["active-visit-booking"]);
   });
 });
