@@ -2010,6 +2010,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                       treatment.status === TreatmentJobStatus.BELUM_DIMULAI
                       || treatment.status === TreatmentJobStatus.DALAM_PROSES
                       || treatment.status === TreatmentJobStatus.MENUNGGU_LAB
+                      || treatment.status === TreatmentJobStatus.SELESAI
+                      || treatment.status === TreatmentJobStatus.DISERAHKAN
                       || treatment.status === TreatmentJobStatus.DIBATALKAN
                     )
                     && pending.every(canStartTreatment);
