@@ -66,6 +66,7 @@ import { WeeklyBookingCalendar } from "../components/WeeklyBookingCalendar";
 import { getBookingDoctorDisplayName } from "../utils/doctorNameUtils";
 import { limitBookingPatientSearchResults } from "../utils/bookingPatientSearch";
 import { getGipalInsertionService } from "../utils/gipal";
+import { getCheckedInBookingIds } from "../utils/bookingCheckInUtils";
 
 const addCalendarDays = (date: string, days: number) => {
   const value = new Date(`${date}T12:00:00Z`);
@@ -959,20 +960,10 @@ export const BookingManagement: React.FC = () => {
     return ids;
   }, [queueItems, visits]);
 
-  const checkedInBookingIds = useMemo(() => {
-    const ids = new Set<string>();
-    visits.forEach((visit) => {
-      if (visit.bookingId) ids.add(visit.bookingId);
-    });
-    queueItems.forEach((queueItem) => {
-      if (queueItem.bookingId) ids.add(queueItem.bookingId);
-      if (queueItem.visitId) {
-        const visit = visits.find((item) => item.id === queueItem.visitId);
-        if (visit?.bookingId) ids.add(visit.bookingId);
-      }
-    });
-    return ids;
-  }, [queueItems, visits]);
+  const checkedInBookingIds = useMemo(
+    () => getCheckedInBookingIds(queueItems, visits),
+    [queueItems, visits]
+  );
 
   const getStaleBookingCloseBlockReason = (booking: Booking): string | null => {
     if (

@@ -12,6 +12,7 @@ import {
   getCompletedDoctorBookings,
   getNotArrivedDoctorBookings
 } from "../utils/doctorDashboardUtils";
+import { getCheckedInBookingIds } from "../utils/bookingCheckInUtils";
 
 const makeBooking = (id: string, status: BookingStatus): Booking => ({
   id,
@@ -78,5 +79,53 @@ describe("doctor dashboard booking status", () => {
 
     expect(getCompletedDoctorBookings(bookings, queueItems, visits).map((booking) => booking.id))
       .toEqual(["completed-booking", "completed-visit-booking"]);
+  });
+
+  it("does not treat cancelled visits or queue items as check-ins", () => {
+    const queueItems = [{
+      id: "cancelled-queue",
+      bookingId: "cancelled-queue-booking",
+      status: QueueStatus.CANCELLED
+    } as QueueItem];
+    const visits = [{
+      id: "cancelled-visit",
+      patientId: "patient-cancelled-visit",
+      branchId: "branch-ambulu",
+      visitDateTime: "2026-10-31T04:00:00.000Z",
+      visitType: VisitType.BOOKING,
+      visitStatus: VisitStatus.CANCELLED,
+      bookingId: "cancelled-visit-booking",
+      createdAt: "",
+      updatedAt: ""
+    } as PatientVisit];
+
+    expect(getCheckedInBookingIds(queueItems, visits)).toEqual(new Set());
+    expect(getNotArrivedDoctorBookings([
+      makeBooking("cancelled-queue-booking", BookingStatus.CONFIRMED),
+      makeBooking("cancelled-visit-booking", BookingStatus.CONFIRMED)
+    ], queueItems, visits).map((booking) => booking.id)).toEqual([
+      "cancelled-queue-booking",
+      "cancelled-visit-booking"
+    ]);
+  });
+
+  it("does not label bookings with an active visit as not arrived when queue data is absent", () => {
+    const activeVisit = {
+      id: "active-visit",
+      patientId: "patient-active-visit-booking",
+      branchId: "branch-ambulu",
+      visitDateTime: "2026-10-31T04:00:00.000Z",
+      visitType: VisitType.BOOKING,
+      visitStatus: VisitStatus.IN_TRIAGE,
+      bookingId: "active-visit-booking",
+      createdAt: "",
+      updatedAt: ""
+    } as PatientVisit;
+
+    expect(getNotArrivedDoctorBookings(
+      [makeBooking("active-visit-booking", BookingStatus.CONFIRMED)],
+      [],
+      [activeVisit]
+    )).toEqual([]);
   });
 });
