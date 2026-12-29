@@ -1662,7 +1662,7 @@ export const BookingManagement: React.FC = () => {
           currentUser?.assignedBranchId
         ),
         repos.visit.getVisits(),
-        repos.queue.getQueueItems()
+        repos.queue.getAllQueueItemsPaged(currentUser?.role, currentUser?.assignedBranchId)
       ]);
       if (!latestBooking) throw new Error("Janji temu tidak ditemukan. Muat ulang halaman dan periksa kembali.");
       if (!checkInCancellationReason.trim()) {
