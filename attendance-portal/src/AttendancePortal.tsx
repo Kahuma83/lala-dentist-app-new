@@ -1,4 +1,5 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
 import {
   BadgeCheck,
   CalendarDays,
@@ -9,7 +10,6 @@ import {
   ChevronRight,
   ClipboardList,
   Clock3,
-  Copy,
   Download,
   Home,
   HandCoins,
@@ -23,8 +23,7 @@ import {
   Timer,
   UserRound,
   Upload,
-  WalletCards,
-  X
+  WalletCards
 } from "lucide-react";
 import { User } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "../../src/lib/supabase";
@@ -38,7 +37,6 @@ import {
   getGeofenceDistanceMeters,
   isWithinAttendanceGeofence
 } from "../../src/utils/attendanceGeofence";
-import { isValidReferralStaffId } from "../../src/utils/patientReferral";
 import { loadOwnStaffProfilePhoto, uploadStaffProfilePhoto } from "../../src/utils/staffProfilePhoto";
 import {
   getDoctorChatUnreadCount,
@@ -70,7 +68,6 @@ type AttendanceRow = {
   late_minutes: number;
   check_out_correction_status: "PENDING" | "APPROVED" | "RESOLVED" | null;
   check_out_correction_reason: string | null;
-  check_out_correction_requested_check_out_at: string | null;
 };
 type StaffContext = {
   branchId: string | null;
@@ -169,15 +166,23 @@ type PortalMedicalService = {
   sourceId: string;
   serviceName: string;
   patientName: string | null;
+  branchId: string;
   branchName: string;
   accruedAt: string;
   amount: number;
+};
+type PortalMedicalServiceBranchSummary = {
+  branchId: string;
+  branchName: string;
+  totalAmount: number;
+  actionCount: number;
 };
 type PortalMedicalServicePage = {
   totalAmount: number;
   actionCount: number;
   rows: PortalMedicalService[];
   hasMore: boolean;
+  branchSummaries: PortalMedicalServiceBranchSummary[];
 };
 type PortalIncentive = {
   id: string;
@@ -205,7 +210,7 @@ function getInitialPasswordView(): PasswordView {
 const allowedRoles: StaffRole[] = ["BRANCH_ADMIN", "DOCTOR", "DOCTOR_ASSISTANT", "OB"];
 const fiveDayScheduleRoles: StaffRole[] = ["BRANCH_ADMIN", "DOCTOR_ASSISTANT"];
 const legacyAttendanceColumns = "id,branch_id,date,attendance_status,scheduled_start_at,scheduled_end_at,actual_check_in_at,actual_check_out_at,late_minutes";
-const attendanceColumns = `${legacyAttendanceColumns},check_out_correction_status,check_out_correction_reason,check_out_correction_requested_check_out_at`;
+const attendanceColumns = `${legacyAttendanceColumns},check_out_correction_status,check_out_correction_reason`;
 const portalTabs: { id: PortalTab; label: string; icon: typeof Home }[] = [
   { id: "home", label: "Beranda", icon: Home },
   { id: "attendance", label: "Absensi", icon: BadgeCheck },
@@ -297,6 +302,7 @@ function parseMedicalServicePage(value: unknown): PortalMedicalServicePage {
     if (!isRecord(row) ||
       typeof row.sourceId !== "string" ||
       typeof row.serviceName !== "string" ||
+      typeof row.branchId !== "string" ||
       typeof row.branchName !== "string" ||
       typeof row.accruedAt !== "string" ||
       Number.isNaN(Date.parse(row.accruedAt)) ||
@@ -308,17 +314,39 @@ function parseMedicalServicePage(value: unknown): PortalMedicalServicePage {
       sourceId: row.sourceId,
       serviceName: row.serviceName,
       patientName: null,
+      branchId: row.branchId,
       branchName: row.branchName,
       accruedAt: row.accruedAt,
       amount: row.amount
     };
   });
 
+  const branchSummaries = Array.isArray(value.branchSummaries)
+    ? value.branchSummaries.map((row): PortalMedicalServiceBranchSummary => {
+      if (!isRecord(row) ||
+        typeof row.branchId !== "string" ||
+        typeof row.branchName !== "string" ||
+        typeof row.totalAmount !== "number" ||
+        !Number.isFinite(row.totalAmount) ||
+        typeof row.actionCount !== "number" ||
+        !Number.isInteger(row.actionCount)) {
+        throw new Error("Ringkasan cabang jasa medis tidak valid.");
+      }
+      return {
+        branchId: row.branchId,
+        branchName: row.branchName,
+        totalAmount: row.totalAmount,
+        actionCount: row.actionCount
+      };
+    })
+    : [];
+
   return {
     totalAmount: value.totalAmount,
     actionCount: value.actionCount,
     rows,
-    hasMore: value.hasMore
+    hasMore: value.hasMore,
+    branchSummaries
   };
 }
 
@@ -469,10 +497,6 @@ function parseSavedAttendance(data: unknown, action: AttendanceAction, branchId:
       : null,
     check_out_correction_reason: typeof row.check_out_correction_reason === "string"
       ? row.check_out_correction_reason
-      : null,
-    check_out_correction_requested_check_out_at:
-      typeof row.check_out_correction_requested_check_out_at === "string"
-        ? row.check_out_correction_requested_check_out_at
         : null
   };
 }
@@ -521,6 +545,9 @@ export function AttendancePortal() {
   const [medicalServiceTotalAmount, setMedicalServiceTotalAmount] = useState(0);
   const [medicalServiceActionCount, setMedicalServiceActionCount] = useState(0);
   const [medicalServiceHasMore, setMedicalServiceHasMore] = useState(false);
+  const [medicalServiceBranchFilter, setMedicalServiceBranchFilter] = useState("ALL");
+  const [medicalServiceBranchSummaries, setMedicalServiceBranchSummaries] = useState<PortalMedicalServiceBranchSummary[]>([]);
+  const [isExportingMedicalServices, setIsExportingMedicalServices] = useState(false);
   const [incentiveRows, setIncentiveRows] = useState<PortalIncentive[]>([]);
   const [incentiveMonth, setIncentiveMonth] = useState(() => todayWib().slice(0, 7));
   const [incentiveTotalAmount, setIncentiveTotalAmount] = useState(0);
@@ -543,8 +570,6 @@ export function AttendancePortal() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [attendanceSuccess, setAttendanceSuccess] = useState<AttendanceAction | null>(null);
   const [correctionSchemaAvailable, setCorrectionSchemaAvailable] = useState(true);
-  const [referralLinkCopied, setReferralLinkCopied] = useState(false);
-  const [referralCopyError, setReferralCopyError] = useState<string | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const profilePhotoInput = useRef<HTMLInputElement>(null);
   const pendingAction = useRef<AttendanceAction | null>(null);
@@ -596,31 +621,6 @@ export function AttendancePortal() {
     currentBranch.geofence_longitude != null &&
     currentBranch.geofence_radius_meters != null
   );
-  const canShareReferralLink = staffContext !== null
-    && ["BRANCH_ADMIN", "DOCTOR_ASSISTANT"].includes(staffContext.role)
-    && isValidReferralStaffId(staffContext.staffId);
-  const referralLink = canShareReferralLink && staffContext
-    ? `https://laladentist.id/?ref=${encodeURIComponent(staffContext.staffId)}`
-    : "";
-
-  const handleCopyReferralLink = async () => {
-    setReferralLinkCopied(false);
-    setReferralCopyError(null);
-    if (!canShareReferralLink || !referralLink) return;
-    if (!navigator.clipboard?.writeText) {
-      setReferralCopyError("Browser tidak mendukung salin otomatis. Pilih tautan ini lalu salin secara manual.");
-      return;
-    }
-
-    try {
-      await navigator.clipboard.writeText(referralLink);
-      setReferralLinkCopied(true);
-    } catch (copyError: unknown) {
-      setReferralCopyError(copyError instanceof Error
-        ? `Tautan gagal disalin: ${copyError.message}`
-        : "Tautan gagal disalin. Pilih tautan ini lalu salin secara manual.");
-    }
-  };
 
   useEffect(() => {
     return () => {
@@ -807,8 +807,7 @@ export function AttendancePortal() {
       .order("date", { ascending: false });
     if (
       historyError?.message.includes("check_out_correction_status") ||
-      historyError?.message.includes("check_out_correction_reason") ||
-      historyError?.message.includes("check_out_correction_requested_check_out_at")
+      historyError?.message.includes("check_out_correction_reason")
     ) {
       const fallbackHistory = await supabase
         .from("attendances")
@@ -823,8 +822,7 @@ export function AttendancePortal() {
       history = (fallbackHistory.data || []).map((row) => ({
         ...row,
         check_out_correction_status: null,
-        check_out_correction_reason: null,
-        check_out_correction_requested_check_out_at: null
+        check_out_correction_reason: null
       }));
       historyError = null;
       setCorrectionSchemaAvailable(false);
@@ -893,10 +891,6 @@ export function AttendancePortal() {
         setStaffContext(null);
         setBranches([]);
         setAttendanceRows([]);
-        setCorrectionAttendance(null);
-        setCorrectionTime("");
-        setCorrectionReason("");
-        setCorrectionError(null);
         setActiveTab("home");
         setScheduleRows([]);
         setDoctorBookingRows([]);
@@ -1113,7 +1107,8 @@ export function AttendancePortal() {
   const handleTabChange = async (
     tab: PortalTab,
     requestedWeekStart = scheduleWeekStart,
-    requestedMonth = tab === "incentives" ? incentiveMonth : medicalServiceMonth
+    requestedMonth = tab === "incentives" ? incentiveMonth : medicalServiceMonth,
+    requestedMedicalServiceBranch = medicalServiceBranchFilter
   ) => {
     if ((tab === "bookings" && staffContext?.role !== "DOCTOR") ||
       (tab === "overtime" && staffContext?.role === "DOCTOR") ||
@@ -1315,7 +1310,8 @@ export function AttendancePortal() {
           p_end_date: endDate,
           p_before_accrued_at: null,
           p_before_source_id: null,
-          p_limit: 30
+          p_limit: 30,
+          p_branch_id: requestedMedicalServiceBranch === "ALL" ? null : requestedMedicalServiceBranch
         });
         if (error) throw new Error(`Gagal memuat jasa medis: ${error.message}`);
         const page = parseMedicalServicePage(data);
@@ -1327,6 +1323,7 @@ export function AttendancePortal() {
         setMedicalServiceTotalAmount(page.totalAmount);
         setMedicalServiceActionCount(page.actionCount);
         setMedicalServiceHasMore(page.hasMore);
+        setMedicalServiceBranchSummaries(page.branchSummaries);
       } else if (tab === "incentives") {
         const { startDate, endDate } = getMedicalServiceDateRange(requestedMonth);
         const startsAt = new Date(`${startDate}T00:00:00+07:00`).toISOString();
@@ -1546,7 +1543,8 @@ export function AttendancePortal() {
         p_end_date: endDate,
         p_before_accrued_at: cursor.accruedAt,
         p_before_source_id: cursor.sourceId,
-        p_limit: 30
+        p_limit: 30,
+        p_branch_id: medicalServiceBranchFilter === "ALL" ? null : medicalServiceBranchFilter
       });
       if (error) throw new Error(`Gagal memuat tindakan jasa medis berikutnya: ${error.message}`);
       const page = parseMedicalServicePage(data);
@@ -1558,10 +1556,70 @@ export function AttendancePortal() {
       setMedicalServiceTotalAmount(page.totalAmount);
       setMedicalServiceActionCount(page.actionCount);
       setMedicalServiceHasMore(page.hasMore);
+      setMedicalServiceBranchSummaries(page.branchSummaries);
     } catch (loadError: unknown) {
       setPanelError(friendlyError(loadError, "Gagal memuat tindakan jasa medis berikutnya."));
     } finally {
       setIsPanelLoading(false);
+    }
+  };
+
+  const exportMedicalServices = async () => {
+    if (staffContext?.role !== "DOCTOR" || isExportingMedicalServices) return;
+    setPanelError(null);
+    setIsExportingMedicalServices(true);
+    try {
+      const { startDate, endDate } = getMedicalServiceDateRange(medicalServiceMonth);
+      const selectedBranchId = medicalServiceBranchFilter === "ALL" ? null : medicalServiceBranchFilter;
+      const rows: PortalMedicalService[] = [];
+      let cursor: { accruedAt: string; sourceId: string } | null = null;
+
+      while (true) {
+        const { data, error } = await supabase.rpc("get_own_doctor_medical_services", {
+          p_start_date: startDate,
+          p_end_date: endDate,
+          p_before_accrued_at: cursor?.accruedAt || null,
+          p_before_source_id: cursor?.sourceId || null,
+          p_limit: 50,
+          p_branch_id: selectedBranchId
+        });
+        if (error) throw new Error(`Gagal menyiapkan data JAPEL untuk Excel: ${error.message}`);
+        const page = parseMedicalServicePage(data);
+        rows.push(...page.rows);
+        if (!page.hasMore) break;
+        const lastRow = page.rows[page.rows.length - 1];
+        if (!lastRow) throw new Error("Kursor data JAPEL tidak lengkap.");
+        cursor = { accruedAt: lastRow.accruedAt, sourceId: lastRow.sourceId };
+      }
+
+      const patientNames = await loadPatientNamesForTreatments(rows.map((row) => row.sourceId));
+      const detailRows = rows.map((row) => ({
+        Tanggal: getWibDateKey(row.accruedAt),
+        Pasien: patientNames.get(row.sourceId) || "",
+        Cabang: row.branchName,
+        Tindakan: row.serviceName,
+        "JAPEL (Rp)": row.amount
+      }));
+      const summaryRows = Array.from(rows.reduce((groups, row) => {
+        const current = groups.get(row.branchId) || {
+          Cabang: row.branchName,
+          "Jumlah Tindakan": 0,
+          "Total JAPEL (Rp)": 0
+        };
+        current["Jumlah Tindakan"] += 1;
+        current["Total JAPEL (Rp)"] += row.amount;
+        groups.set(row.branchId, current);
+        return groups;
+      }, new Map<string, { Cabang: string; "Jumlah Tindakan": number; "Total JAPEL (Rp)": number }>()).values());
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(detailRows), "Rincian JAPEL");
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryRows), "Rekap Cabang");
+      XLSX.writeFile(workbook, `rekap-japel-${medicalServiceMonth}${selectedBranchId ? `-${selectedBranchId.slice(0, 8)}` : ""}.xlsx`);
+    } catch (loadError: unknown) {
+      setPanelError(friendlyError(loadError, "Gagal mengunduh rekap JAPEL."));
+    } finally {
+      setIsExportingMedicalServices(false);
     }
   };
 
@@ -2053,34 +2111,6 @@ export function AttendancePortal() {
             {(staffContext.role === "BRANCH_ADMIN" || staffContext.role === "DOCTOR_ASSISTANT") && <button type="button" className="portal-shortcut" onClick={() => void handleTabChange("incentives")}><HandCoins /><span><strong>Insentif Saya</strong><small>Lihat insentif referral dan tindakan</small></span></button>}
             <button type="button" className="portal-shortcut" onClick={() => void handleTabChange("payroll")}><WalletCards /><span><strong>Gaji Saya</strong><small>Lihat slip yang sudah disetujui</small></span></button>
           </div>
-          {canShareReferralLink && (
-            <section className="referral-link-card" aria-labelledby="referral-link-heading">
-              <div className="referral-link-heading">
-                <span className="referral-link-icon" aria-hidden="true"><Copy /></span>
-                <div>
-                  <p className="eyebrow">PROMOSI ANDA</p>
-                  <h3 id="referral-link-heading">Bagikan link booking referral</h3>
-                  <p className="referral-link-description">Pasien yang membuka link ini akan membawa referral Anda saat mengajukan booking.</p>
-                </div>
-              </div>
-              <div className="referral-link-actions">
-                <input
-                  type="text"
-                  aria-label="Link booking referral"
-                  className="referral-link-input"
-                  readOnly
-                  value={referralLink}
-                  onFocus={(event) => event.currentTarget.select()}
-                />
-                <button type="button" className="primary-button referral-copy-button" onClick={() => void handleCopyReferralLink()}>
-                  <Copy aria-hidden="true" />
-                  {referralLinkCopied ? "Link tersalin" : "Salin link"}
-                </button>
-              </div>
-              {referralCopyError && <p className="referral-link-feedback error" role="alert">{referralCopyError}</p>}
-              {referralLinkCopied && <p className="referral-link-feedback success" role="status" aria-live="polite">Link referral berhasil disalin.</p>}
-            </section>
-          )}
           <p className="portal-footnote">Menu pegawai menampilkan data dari sistem klinik dan hanya untuk akun Anda.</p>
         </section>
       )}
@@ -2195,14 +2225,7 @@ export function AttendancePortal() {
                 <div className="history-times">
                   <span>Masuk {formatTime(row.actual_check_in_at)}</span>
                   <span>Pulang {formatTime(row.actual_check_out_at)}</span>
-                  {row.check_out_correction_status === "PENDING" && (
-                    <small className="correction-pending">
-                      Menunggu persetujuan koreksi Super Admin
-                      {row.check_out_correction_requested_check_out_at
-                        ? ` · diajukan ${formatTime(row.check_out_correction_requested_check_out_at)}`
-                        : ""}
-                    </small>
-                  )}
+                  {row.check_out_correction_status === "PENDING" && <small className="correction-pending">Menunggu persetujuan koreksi Super Admin</small>}
                   {row.check_out_correction_status === "APPROVED" && <small className="correction-approved">Koreksi disetujui Super Admin</small>}
                   {row.check_out_correction_status === "RESOLVED" && <small>Pulang tercatat langsung di cabang</small>}
                 </div>
@@ -2331,6 +2354,7 @@ export function AttendancePortal() {
         <section className="portal-panel">
           <div className="medical-services-heading">
             <div><p className="eyebrow">JASA PELAYANAN</p><h2>JAPEL Saya</h2></div>
+            <div className="medical-service-controls">
             <label className="medical-service-month">
               Bulan
               <input
@@ -2345,18 +2369,72 @@ export function AttendancePortal() {
                     setMedicalServiceTotalAmount(0);
                     setMedicalServiceActionCount(0);
                     setMedicalServiceHasMore(false);
-                    void handleTabChange("medical-services", scheduleWeekStart, nextMonth);
+                      void handleTabChange("medical-services", scheduleWeekStart, nextMonth, medicalServiceBranchFilter);
                   }
                 }}
                 disabled={isPanelLoading}
               />
             </label>
+              <label className="medical-service-month">
+                Cabang
+                <select
+                  aria-label="Pilih cabang jasa medis"
+                  value={medicalServiceBranchFilter}
+                  onChange={(event) => {
+                    setMedicalServiceBranchFilter(event.target.value);
+                    setMedicalServiceRows([]);
+                    setMedicalServiceTotalAmount(0);
+                    setMedicalServiceActionCount(0);
+                    setMedicalServiceHasMore(false);
+                    void handleTabChange("medical-services", scheduleWeekStart, medicalServiceMonth, event.target.value);
+                  }}
+                  disabled={isPanelLoading}
+                >
+                  <option value="ALL">Semua Cabang</option>
+                  {medicalServiceBranchSummaries.map((summary) => (
+                    <option key={summary.branchId} value={summary.branchId}>{summary.branchName}</option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="secondary-button medical-service-export"
+                onClick={() => void exportMedicalServices()}
+                disabled={isPanelLoading || isExportingMedicalServices}
+              >
+                {isExportingMedicalServices ? <RefreshCw className="spin" /> : <Download />}
+                {isExportingMedicalServices ? "Menyiapkan Excel..." : "Download Excel"}
+              </button>
+            </div>
           </div>
           <div className="summary-grid medical-service-summary">
             <div className="summary-card"><span>Total jasa medis tercatat</span><strong>{formatRupiah(medicalServiceTotalAmount)}</strong></div>
             <div className="summary-card"><span>Tindakan dengan pembagian jasa</span><strong>{medicalServiceActionCount.toLocaleString("id-ID")}</strong></div>
           </div>
-          <p className="medical-service-note">Ringkasan lintas cabang berdasarkan pembagian tindakan yang tercatat. Pembayaran yang sudah disetujui dapat dilihat pada menu Gaji Saya.</p>
+          {medicalServiceBranchSummaries.length > 0 && (
+            <div className="medical-service-branch-summary">
+              {medicalServiceBranchSummaries.map((summary) => (
+                <button
+                  type="button"
+                  key={summary.branchId}
+                  className={medicalServiceBranchFilter === summary.branchId ? "active" : ""}
+                  onClick={() => {
+                    setMedicalServiceBranchFilter(summary.branchId);
+                    setMedicalServiceRows([]);
+                    setMedicalServiceTotalAmount(0);
+                    setMedicalServiceActionCount(0);
+                    setMedicalServiceHasMore(false);
+                    void handleTabChange("medical-services", scheduleWeekStart, medicalServiceMonth, summary.branchId);
+                  }}
+                >
+                  <span>{summary.branchName}</span>
+                  <strong>{formatRupiah(summary.totalAmount)}</strong>
+                  <small>{summary.actionCount} tindakan</small>
+                </button>
+              ))}
+            </div>
+          )}
+          <p className="medical-service-note">Ringkasan dapat dipisahkan per cabang. File Excel berisi rincian tindakan dan rekap total per cabang. Pembayaran yang sudah disetujui dapat dilihat pada menu Gaji Saya.</p>
           {isPanelLoading && medicalServiceRows.length === 0
             ? <p className="empty-state"><RefreshCw className="spin" /> Memuat jasa medis...</p>
             : panelError
@@ -2482,14 +2560,18 @@ export function AttendancePortal() {
                     {isLoadingReplacementCandidates ? "Memuat calon pengganti..." : "Tanpa pengganti"}
                   </option>
                   {replacementCandidates.map((candidate) => (
-                    <option key={candidate.staffId} value={candidate.staffId}>{candidate.fullName}</option>
+                    <option key={candidate.staffId} value={candidate.staffId}>
+                      {candidate.fullName} · {candidate.position === "DOCTOR"
+                        ? "Dokter"
+                        : candidate.position === "ASSISTANT" ? "Asisten" : "Admin Cabang"}
+                    </option>
                   ))}
                 </select>
                 <small>
                   {staffContext.role === "DOCTOR"
                     ? "Semua dokter internal aktif dengan akun portal dapat dipilih meskipun memiliki jadwal. Super Admin akan mengatur jadwal pengganti."
-                    : "Calon pengganti harus satu jabatan dan cabang serta tersedia pada tanggal yang diajukan."}
-                  {" "}Jika dipilih, ia perlu menyetujui sebelum pengajuan diproses.
+                    : "Calon pengganti dapat Admin Cabang atau Asisten di cabang yang sama, selama jam shift tidak bertumpang tindih."}
+                  {" "}Jika dipilih, ia perlu menyetujui sebelum pengajuan diproses. Jika tidak memilih, Super Admin dapat mencari pengganti kemudian.
                   {!isLoadingReplacementCandidates && replacementCandidates.length === 0 && (
                     staffContext.role === "DOCTOR"
                       ? " Tidak ada dokter internal aktif dengan akun portal yang dapat dipilih."
