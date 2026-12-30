@@ -36,6 +36,7 @@ import {
 } from "../utils/doctorPracticeSchedule";
 import {
   getCompletedDoctorBookings,
+  mergeDoctorQueueSources,
   getNotArrivedDoctorBookings
 } from "../utils/doctorDashboardUtils";
 import { getDoctorDisplayName } from "../utils/doctorNameUtils";
@@ -141,19 +142,48 @@ export const DoctorDashboard: React.FC = () => {
     else setLoading(true);
     setLoadError(null);
     try {
-      const [allQueueItems, allBookings] = await Promise.all([
-        repos.queue.getQueueByBranch(
-          branchId,
-          currentUser.role,
-          currentUser.assignedBranchId,
-          doctorId
-        ),
+      const [queueResults, allBookings] = await Promise.all([
+        Promise.allSettled([
+          repos.queue.getQueueByBranch(
+            branchId,
+            currentUser.role,
+            currentUser.assignedBranchId,
+            doctorId
+          ),
+          repos.queue.getQueueByDoctor(
+            doctorId,
+            currentUser.role,
+            currentUser.assignedBranchId,
+            doctorId
+          )
+        ]),
         repos.booking.getBookings(currentUser.role, currentUser.assignedBranchId)
       ]);
-      setQueueItems(allQueueItems.filter((item) =>
-        item.doctorId === doctorId &&
-        item.branchId === branchId &&
-        getOperationalDateString(item.arrivalAt || item.checkInTime) === today
+      const [branchQueueResult, doctorQueueResult] = queueResults;
+      if (branchQueueResult.status === "rejected") {
+        console.error("[DoctorDashboard] getQueueByBranch failed:", branchQueueResult.reason);
+      }
+      if (doctorQueueResult.status === "rejected") {
+        console.error("[DoctorDashboard] getQueueByDoctor failed:", doctorQueueResult.reason);
+      }
+      if (branchQueueResult.status === "rejected" && doctorQueueResult.status === "rejected") {
+        const branchError = branchQueueResult.reason instanceof Error
+          ? branchQueueResult.reason.message
+          : String(branchQueueResult.reason);
+        const doctorError = doctorQueueResult.reason instanceof Error
+          ? doctorQueueResult.reason.message
+          : String(doctorQueueResult.reason);
+        throw new Error(`Gagal memuat antrean dokter dari kedua sumber: ${branchError}; ${doctorError}`);
+      }
+      if (branchQueueResult.status === "rejected" || doctorQueueResult.status === "rejected") {
+        setLoadError("Sebagian sumber antrean gagal dimuat; antrean ditampilkan dari sumber yang tersedia.");
+      }
+      setQueueItems(mergeDoctorQueueSources(
+        branchQueueResult.status === "fulfilled" ? branchQueueResult.value : [],
+        doctorQueueResult.status === "fulfilled" ? doctorQueueResult.value : [],
+        branchId,
+        doctorId,
+        today
       ));
       setBookings(allBookings.filter((booking) =>
         booking.branchId === branchId &&

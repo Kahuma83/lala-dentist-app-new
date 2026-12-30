@@ -10,6 +10,7 @@ import {
 } from "../types/domain";
 import {
   getCompletedDoctorBookings,
+  mergeDoctorQueueSources,
   getNotArrivedDoctorBookings
 } from "../utils/doctorDashboardUtils";
 import { getCheckedInBookingIds } from "../utils/bookingCheckInUtils";
@@ -26,6 +27,45 @@ const makeBooking = (id: string, status: BookingStatus): Booking => ({
 });
 
 describe("doctor dashboard booking status", () => {
+  it("uses doctor queue results to avoid showing checked-in bookings as not arrived", () => {
+    const booking = makeBooking("checked-in-booking", BookingStatus.CONFIRMED);
+    const branchQueueItems = [{
+      id: "completed-queue",
+      branchId: "branch-ambulu",
+      doctorId: "doctor-ulfa",
+      status: QueueStatus.COMPLETED,
+      arrivalAt: "2026-10-31T04:00:00.000Z"
+    } as QueueItem];
+    const doctorQueueItems = [
+      branchQueueItems[0],
+      {
+        id: "waiting-queue",
+        branchId: "branch-ambulu",
+        doctorId: "doctor-ulfa",
+        bookingId: booking.id,
+        status: QueueStatus.WAITING,
+        arrivalAt: "2026-10-31T04:00:00.000Z"
+      } as QueueItem,
+      {
+        id: "other-branch-queue",
+        branchId: "branch-gebang",
+        doctorId: "doctor-ulfa",
+        status: QueueStatus.WAITING,
+        arrivalAt: "2026-10-31T04:00:00.000Z"
+      } as QueueItem
+    ];
+    const queueItems = mergeDoctorQueueSources(
+      branchQueueItems,
+      doctorQueueItems,
+      "branch-ambulu",
+      "doctor-ulfa",
+      "2026-10-31"
+    );
+
+    expect(queueItems.map((item) => item.id)).toEqual(["completed-queue", "waiting-queue"]);
+    expect(getNotArrivedDoctorBookings([booking], queueItems, [])).toEqual([]);
+  });
+
   it("does not label completed bookings without a linked queue item as not arrived", () => {
     const bookings = [
       makeBooking("completed-booking", BookingStatus.COMPLETED),
