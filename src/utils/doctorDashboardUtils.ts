@@ -1,5 +1,23 @@
 import { Booking, BookingStatus, PatientVisit, QueueItem, QueueStatus, VisitStatus } from "../types/domain";
 import { getCheckedInBookingIds } from "./bookingCheckInUtils";
+import { getOperationalDateString } from "./dateUtils";
+
+export function mergeDoctorQueueSources(
+  branchQueueItems: QueueItem[],
+  doctorQueueItems: QueueItem[],
+  branchId: string,
+  doctorId: string,
+  operationalDate: string
+): QueueItem[] {
+  const inScope = [...branchQueueItems, ...doctorQueueItems].filter((item) =>
+    item.branchId === branchId &&
+    item.doctorId === doctorId &&
+    getOperationalDateString(item.arrivalAt || item.checkInTime || item.createdAt) === operationalDate
+  );
+  return inScope.filter((item, index, items) =>
+    items.findIndex((candidate) => candidate.id === item.id) === index
+  );
+}
 
 export function getCompletedDoctorBookings(
   bookings: Booking[],
