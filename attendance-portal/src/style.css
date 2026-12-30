@@ -177,9 +177,11 @@ h2 { margin-bottom: 5px; font-size: 18px; }
 .medical-services-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .medical-service-month { display: grid; gap: 6px; color: var(--portal-ink); font-size: 11px; font-weight: 700; }
 .medical-service-month input,
-.medical-service-month select { min-height: 40px; padding: 0 10px; border: 1px solid #c6d4e9; border-radius: 11px; background: #fff; color: var(--portal-ink); font: inherit; }
+.medical-service-month select { width: 100%; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid #c6d4e9; border-radius: 11px; background: #fff; color: var(--portal-ink); font: inherit; }
 .medical-service-controls { display: flex; align-items: end; justify-content: flex-end; gap: 9px; flex-wrap: wrap; }
-.medical-service-export { min-height: 40px; display: inline-flex; align-items: center; gap: 7px; }
+.portal-panel .medical-service-export { min-height: 40px; display: inline-flex; align-items: center; gap: 7px; border: 1px solid #174cae; background: #174cae; color: #fff; white-space: nowrap; }
+.portal-panel .medical-service-export:hover:not(:disabled) { background: #103b8d; }
+.portal-panel .medical-service-export:disabled { border-color: #7895c4; background: #e8effa; color: #314f7e; opacity: 1; }
 .medical-service-branch-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 9px; margin-top: 14px; }
 .medical-service-branch-summary button { display: grid; gap: 3px; padding: 10px 12px; border: 1px solid #dce6f4; border-radius: 12px; background: #fff; color: var(--portal-ink); text-align: left; cursor: pointer; }
 .medical-service-branch-summary button.active { border-color: #1455c0; background: #edf4ff; box-shadow: 0 0 0 1px #1455c0 inset; }
@@ -317,9 +319,11 @@ h2 { margin-bottom: 5px; font-size: 18px; }
   .portal-nav { flex-wrap: wrap; overflow-x: visible; margin-inline: -1px; }
   .portal-nav-item { min-width: 0; flex: 1 1 calc(33.333% - 6px); flex-direction: column; gap: 4px; padding: 7px 5px; font-size: 10px; }
   .portal-panel { padding: 18px; }
-  .medical-services-heading { align-items: flex-start; }
-  .medical-service-month input { max-width: 155px; }
-  .medical-service-controls { width: 100%; justify-content: flex-start; }
+  .medical-services-heading { align-items: stretch; flex-direction: column; gap: 12px; }
+  .medical-service-controls { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); justify-content: stretch; gap: 10px; }
+  .medical-service-month { min-width: 0; }
+  .medical-service-month input { width: 100%; min-width: 0; max-width: none; }
+  .portal-panel .medical-service-export { width: 100%; grid-column: 1 / -1; }
   .absence-request-form { grid-template-columns: 1fr; padding: 13px; }
   .absence-request-reason, .absence-request-form > button { grid-column: auto; }
   .summary-grid { grid-template-columns: 1fr; }
