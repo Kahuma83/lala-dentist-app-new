@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Booking, BookingStatus, QueueItem, QueueStatus } from "../types/domain";
 import { calculateQueueEstimates, getAvailableWalkInServiceTimes } from "../utils/queueScheduleUtils";
-import { getVisitStatusForQueueStatus, isActiveQueueStatus } from "../utils/bookingQueueGuards";
+import {
+  getVisitStatusForQueueStatus,
+  isActiveQueueStatus,
+  isCompletedQueueVisitWithoutTreatment
+} from "../utils/bookingQueueGuards";
 
 const branchId = "branch-gebang";
 const doctorId = "doctor-regina";
@@ -43,6 +47,32 @@ function booking(overrides: Partial<Booking>): Booking {
 describe("calculateQueueEstimates", () => {
   it("treats a called patient as actively queued for treatment", () => {
     expect(isActiveQueueStatus("CALLING")).toBe(true);
+  });
+
+  it("includes a completed visit without treatments for repair", () => {
+    const completedVisitQueue = queueItem({
+      status: QueueStatus.COMPLETED,
+      visitId: "visit-without-treatment"
+    });
+
+    expect(isCompletedQueueVisitWithoutTreatment(
+      [completedVisitQueue],
+      [],
+      "visit-without-treatment"
+    )).toBe(true);
+  });
+
+  it("does not include a completed visit that already has treatment", () => {
+    const completedVisitQueue = queueItem({
+      status: QueueStatus.COMPLETED,
+      visitId: "visit-with-treatment"
+    });
+
+    expect(isCompletedQueueVisitWithoutTreatment(
+      [completedVisitQueue],
+      [{ visitId: "visit-with-treatment", status: "SELESAI" }],
+      "visit-with-treatment"
+    )).toBe(false);
   });
 
   it("maps queue lifecycle changes to patient visit history statuses", () => {

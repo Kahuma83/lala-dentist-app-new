@@ -1,4 +1,5 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
 import {
   BadgeCheck,
   CalendarDays,
@@ -165,19 +166,27 @@ type PortalMedicalService = {
   sourceId: string;
   serviceName: string;
   patientName: string | null;
+  branchId: string;
   branchName: string;
   accruedAt: string;
   amount: number;
+};
+type PortalMedicalServiceBranchSummary = {
+  branchId: string;
+  branchName: string;
+  totalAmount: number;
+  actionCount: number;
 };
 type PortalMedicalServicePage = {
   totalAmount: number;
   actionCount: number;
   rows: PortalMedicalService[];
   hasMore: boolean;
+  branchSummaries: PortalMedicalServiceBranchSummary[];
 };
 type PortalIncentive = {
   id: string;
-  type: "REFERRAL" | "ASSISTANT_TREATMENT";
+  type: "REFERRAL" | "ASSISTANT_TREATMENT" | "TREATMENT";
   branchName: string;
   accruedAt: string;
   amount: number;
@@ -293,6 +302,7 @@ function parseMedicalServicePage(value: unknown): PortalMedicalServicePage {
     if (!isRecord(row) ||
       typeof row.sourceId !== "string" ||
       typeof row.serviceName !== "string" ||
+      typeof row.branchId !== "string" ||
       typeof row.branchName !== "string" ||
       typeof row.accruedAt !== "string" ||
       Number.isNaN(Date.parse(row.accruedAt)) ||
@@ -304,17 +314,39 @@ function parseMedicalServicePage(value: unknown): PortalMedicalServicePage {
       sourceId: row.sourceId,
       serviceName: row.serviceName,
       patientName: null,
+      branchId: row.branchId,
       branchName: row.branchName,
       accruedAt: row.accruedAt,
       amount: row.amount
     };
   });
 
+  const branchSummaries = Array.isArray(value.branchSummaries)
+    ? value.branchSummaries.map((row): PortalMedicalServiceBranchSummary => {
+      if (!isRecord(row) ||
+        typeof row.branchId !== "string" ||
+        typeof row.branchName !== "string" ||
+        typeof row.totalAmount !== "number" ||
+        !Number.isFinite(row.totalAmount) ||
+        typeof row.actionCount !== "number" ||
+        !Number.isInteger(row.actionCount)) {
+        throw new Error("Ringkasan cabang jasa medis tidak valid.");
+      }
+      return {
+        branchId: row.branchId,
+        branchName: row.branchName,
+        totalAmount: row.totalAmount,
+        actionCount: row.actionCount
+      };
+    })
+    : [];
+
   return {
     totalAmount: value.totalAmount,
     actionCount: value.actionCount,
     rows,
-    hasMore: value.hasMore
+    hasMore: value.hasMore,
+    branchSummaries
   };
 }
 
@@ -513,6 +545,9 @@ export function AttendancePortal() {
   const [medicalServiceTotalAmount, setMedicalServiceTotalAmount] = useState(0);
   const [medicalServiceActionCount, setMedicalServiceActionCount] = useState(0);
   const [medicalServiceHasMore, setMedicalServiceHasMore] = useState(false);
+  const [medicalServiceBranchFilter, setMedicalServiceBranchFilter] = useState("ALL");
+  const [medicalServiceBranchSummaries, setMedicalServiceBranchSummaries] = useState<PortalMedicalServiceBranchSummary[]>([]);
+  const [isExportingMedicalServices, setIsExportingMedicalServices] = useState(false);
   const [incentiveRows, setIncentiveRows] = useState<PortalIncentive[]>([]);
   const [incentiveMonth, setIncentiveMonth] = useState(() => todayWib().slice(0, 7));
   const [incentiveTotalAmount, setIncentiveTotalAmount] = useState(0);
@@ -1072,7 +1107,8 @@ export function AttendancePortal() {
   const handleTabChange = async (
     tab: PortalTab,
     requestedWeekStart = scheduleWeekStart,
-    requestedMonth = tab === "incentives" ? incentiveMonth : medicalServiceMonth
+    requestedMonth = tab === "incentives" ? incentiveMonth : medicalServiceMonth,
+    requestedMedicalServiceBranch = medicalServiceBranchFilter
   ) => {
     if ((tab === "bookings" && staffContext?.role !== "DOCTOR") ||
       (tab === "overtime" && staffContext?.role === "DOCTOR") ||
@@ -1274,7 +1310,8 @@ export function AttendancePortal() {
           p_end_date: endDate,
           p_before_accrued_at: null,
           p_before_source_id: null,
-          p_limit: 30
+          p_limit: 30,
+          p_branch_id: requestedMedicalServiceBranch === "ALL" ? null : requestedMedicalServiceBranch
         });
         if (error) throw new Error(`Gagal memuat jasa medis: ${error.message}`);
         const page = parseMedicalServicePage(data);
@@ -1286,6 +1323,7 @@ export function AttendancePortal() {
         setMedicalServiceTotalAmount(page.totalAmount);
         setMedicalServiceActionCount(page.actionCount);
         setMedicalServiceHasMore(page.hasMore);
+        setMedicalServiceBranchSummaries(page.branchSummaries);
       } else if (tab === "incentives") {
         const { startDate, endDate } = getMedicalServiceDateRange(requestedMonth);
         const startsAt = new Date(`${startDate}T00:00:00+07:00`).toISOString();
@@ -1293,6 +1331,7 @@ export function AttendancePortal() {
         const accrualRows: Array<{
           id: string;
           rule_id_snapshot: string;
+          rule_type_snapshot: string;
           source_id: string;
           branch_id: string | null;
           amount: number;
@@ -1302,9 +1341,9 @@ export function AttendancePortal() {
         for (let offset = 0; ; offset += pageSize) {
           const { data, error } = await supabase
             .from("compensation_accruals")
-            .select("id,rule_id_snapshot,source_id,branch_id,amount,accrued_at")
+            .select("id,rule_id_snapshot,rule_type_snapshot,source_id,branch_id,amount,accrued_at")
             .eq("staff_id", staffContext!.staffId)
-            .in("rule_id_snapshot", ["STAFF_VISIT_REFERRAL_RP3000_V1", "ASSISTANT_TREATMENT_BASE_V1"])
+            .in("rule_type_snapshot", ["STAFF_VISIT_REFERRAL", "ASSISTANT_TREATMENT", "PERCENTAGE", "FIXED_PER_TREATMENT"])
             .gte("accrued_at", startsAt)
             .lt("accrued_at", endsAt)
             .order("accrued_at", { ascending: false })
@@ -1395,9 +1434,16 @@ export function AttendancePortal() {
             .map((treatment) => treatment.service_name_snapshot?.trim())
             .filter((name): name is string => Boolean(name))
             .join(", ") || null;
+          const type: PortalIncentive["type"] = row.rule_type_snapshot === "STAFF_VISIT_REFERRAL" ||
+            row.rule_id_snapshot === "STAFF_VISIT_REFERRAL_RP3000_V1"
+            ? "REFERRAL"
+            : row.rule_type_snapshot === "ASSISTANT_TREATMENT" ||
+              row.rule_id_snapshot === "ASSISTANT_TREATMENT_BASE_V1"
+              ? "ASSISTANT_TREATMENT"
+              : "TREATMENT";
           return {
             id: row.id,
-            type: row.rule_id_snapshot === "ASSISTANT_TREATMENT_BASE_V1" ? "ASSISTANT_TREATMENT" : "REFERRAL",
+            type,
             branchName: row.branch_id ? branchNames.get(row.branch_id) || "Cabang" : "Cabang",
             accruedAt: row.accrued_at,
             amount: Number(row.amount) || 0,
@@ -1497,7 +1543,8 @@ export function AttendancePortal() {
         p_end_date: endDate,
         p_before_accrued_at: cursor.accruedAt,
         p_before_source_id: cursor.sourceId,
-        p_limit: 30
+        p_limit: 30,
+        p_branch_id: medicalServiceBranchFilter === "ALL" ? null : medicalServiceBranchFilter
       });
       if (error) throw new Error(`Gagal memuat tindakan jasa medis berikutnya: ${error.message}`);
       const page = parseMedicalServicePage(data);
@@ -1509,10 +1556,70 @@ export function AttendancePortal() {
       setMedicalServiceTotalAmount(page.totalAmount);
       setMedicalServiceActionCount(page.actionCount);
       setMedicalServiceHasMore(page.hasMore);
+      setMedicalServiceBranchSummaries(page.branchSummaries);
     } catch (loadError: unknown) {
       setPanelError(friendlyError(loadError, "Gagal memuat tindakan jasa medis berikutnya."));
     } finally {
       setIsPanelLoading(false);
+    }
+  };
+
+  const exportMedicalServices = async () => {
+    if (staffContext?.role !== "DOCTOR" || isExportingMedicalServices) return;
+    setPanelError(null);
+    setIsExportingMedicalServices(true);
+    try {
+      const { startDate, endDate } = getMedicalServiceDateRange(medicalServiceMonth);
+      const selectedBranchId = medicalServiceBranchFilter === "ALL" ? null : medicalServiceBranchFilter;
+      const rows: PortalMedicalService[] = [];
+      let cursor: { accruedAt: string; sourceId: string } | null = null;
+
+      while (true) {
+        const { data, error } = await supabase.rpc("get_own_doctor_medical_services", {
+          p_start_date: startDate,
+          p_end_date: endDate,
+          p_before_accrued_at: cursor?.accruedAt || null,
+          p_before_source_id: cursor?.sourceId || null,
+          p_limit: 50,
+          p_branch_id: selectedBranchId
+        });
+        if (error) throw new Error(`Gagal menyiapkan data JAPEL untuk Excel: ${error.message}`);
+        const page = parseMedicalServicePage(data);
+        rows.push(...page.rows);
+        if (!page.hasMore) break;
+        const lastRow = page.rows[page.rows.length - 1];
+        if (!lastRow) throw new Error("Kursor data JAPEL tidak lengkap.");
+        cursor = { accruedAt: lastRow.accruedAt, sourceId: lastRow.sourceId };
+      }
+
+      const patientNames = await loadPatientNamesForTreatments(rows.map((row) => row.sourceId));
+      const detailRows = rows.map((row) => ({
+        Tanggal: getWibDateKey(row.accruedAt),
+        Pasien: patientNames.get(row.sourceId) || "",
+        Cabang: row.branchName,
+        Tindakan: row.serviceName,
+        "JAPEL (Rp)": row.amount
+      }));
+      const summaryRows = Array.from(rows.reduce((groups, row) => {
+        const current = groups.get(row.branchId) || {
+          Cabang: row.branchName,
+          "Jumlah Tindakan": 0,
+          "Total JAPEL (Rp)": 0
+        };
+        current["Jumlah Tindakan"] += 1;
+        current["Total JAPEL (Rp)"] += row.amount;
+        groups.set(row.branchId, current);
+        return groups;
+      }, new Map<string, { Cabang: string; "Jumlah Tindakan": number; "Total JAPEL (Rp)": number }>()).values());
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(detailRows), "Rincian JAPEL");
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryRows), "Rekap Cabang");
+      XLSX.writeFile(workbook, `rekap-japel-${medicalServiceMonth}${selectedBranchId ? `-${selectedBranchId.slice(0, 8)}` : ""}.xlsx`);
+    } catch (loadError: unknown) {
+      setPanelError(friendlyError(loadError, "Gagal mengunduh rekap JAPEL."));
+    } finally {
+      setIsExportingMedicalServices(false);
     }
   };
 
@@ -2247,32 +2354,87 @@ export function AttendancePortal() {
         <section className="portal-panel">
           <div className="medical-services-heading">
             <div><p className="eyebrow">JASA PELAYANAN</p><h2>JAPEL Saya</h2></div>
-            <label className="medical-service-month">
-              Bulan
-              <input
-                aria-label="Pilih bulan jasa medis"
-                type="month"
-                value={medicalServiceMonth}
-                onChange={(event) => {
-                  const nextMonth = event.target.value;
-                  if (nextMonth) {
-                    setMedicalServiceMonth(nextMonth);
+            <div className="medical-service-controls">
+              <label className="medical-service-month">
+                Bulan
+                <input
+                  aria-label="Pilih bulan jasa medis"
+                  type="month"
+                  value={medicalServiceMonth}
+                  onChange={(event) => {
+                    const nextMonth = event.target.value;
+                    if (nextMonth) {
+                      setMedicalServiceMonth(nextMonth);
+                      setMedicalServiceRows([]);
+                      setMedicalServiceTotalAmount(0);
+                      setMedicalServiceActionCount(0);
+                      setMedicalServiceHasMore(false);
+                      void handleTabChange("medical-services", scheduleWeekStart, nextMonth, medicalServiceBranchFilter);
+                    }
+                  }}
+                  disabled={isPanelLoading}
+                />
+              </label>
+              <label className="medical-service-month">
+                Cabang
+                <select
+                  aria-label="Pilih cabang jasa medis"
+                  value={medicalServiceBranchFilter}
+                  onChange={(event) => {
+                    setMedicalServiceBranchFilter(event.target.value);
                     setMedicalServiceRows([]);
                     setMedicalServiceTotalAmount(0);
                     setMedicalServiceActionCount(0);
                     setMedicalServiceHasMore(false);
-                    void handleTabChange("medical-services", scheduleWeekStart, nextMonth);
-                  }
-                }}
-                disabled={isPanelLoading}
-              />
-            </label>
+                    void handleTabChange("medical-services", scheduleWeekStart, medicalServiceMonth, event.target.value);
+                  }}
+                  disabled={isPanelLoading}
+                >
+                  <option value="ALL">Semua Cabang</option>
+                  {medicalServiceBranchSummaries.map((summary) => (
+                    <option key={summary.branchId} value={summary.branchId}>{summary.branchName}</option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="secondary-button medical-service-export"
+                onClick={() => void exportMedicalServices()}
+                disabled={isPanelLoading || isExportingMedicalServices}
+              >
+                {isExportingMedicalServices ? <RefreshCw className="spin" /> : <Download />}
+                {isExportingMedicalServices ? "Menyiapkan Excel..." : "Download Excel"}
+              </button>
+            </div>
           </div>
           <div className="summary-grid medical-service-summary">
             <div className="summary-card"><span>Total jasa medis tercatat</span><strong>{formatRupiah(medicalServiceTotalAmount)}</strong></div>
             <div className="summary-card"><span>Tindakan dengan pembagian jasa</span><strong>{medicalServiceActionCount.toLocaleString("id-ID")}</strong></div>
           </div>
-          <p className="medical-service-note">Ringkasan lintas cabang berdasarkan pembagian tindakan yang tercatat. Pembayaran yang sudah disetujui dapat dilihat pada menu Gaji Saya.</p>
+          {medicalServiceBranchSummaries.length > 0 && (
+            <div className="medical-service-branch-summary">
+              {medicalServiceBranchSummaries.map((summary) => (
+                <button
+                  type="button"
+                  key={summary.branchId}
+                  className={medicalServiceBranchFilter === summary.branchId ? "active" : ""}
+                  onClick={() => {
+                    setMedicalServiceBranchFilter(summary.branchId);
+                    setMedicalServiceRows([]);
+                    setMedicalServiceTotalAmount(0);
+                    setMedicalServiceActionCount(0);
+                    setMedicalServiceHasMore(false);
+                    void handleTabChange("medical-services", scheduleWeekStart, medicalServiceMonth, summary.branchId);
+                  }}
+                >
+                  <span>{summary.branchName}</span>
+                  <strong>{formatRupiah(summary.totalAmount)}</strong>
+                  <small>{summary.actionCount} tindakan</small>
+                </button>
+              ))}
+            </div>
+          )}
+          <p className="medical-service-note">Ringkasan dapat dipisahkan per cabang. File Excel berisi rincian tindakan dan rekap total per cabang. Pembayaran yang sudah disetujui dapat dilihat pada menu Gaji Saya.</p>
           {isPanelLoading && medicalServiceRows.length === 0
             ? <p className="empty-state"><RefreshCw className="spin" /> Memuat jasa medis...</p>
             : panelError
@@ -2398,14 +2560,18 @@ export function AttendancePortal() {
                     {isLoadingReplacementCandidates ? "Memuat calon pengganti..." : "Tanpa pengganti"}
                   </option>
                   {replacementCandidates.map((candidate) => (
-                    <option key={candidate.staffId} value={candidate.staffId}>{candidate.fullName}</option>
+                    <option key={candidate.staffId} value={candidate.staffId}>
+                      {candidate.fullName} · {candidate.position === "DOCTOR"
+                        ? "Dokter"
+                        : candidate.position === "ASSISTANT" ? "Asisten" : "Admin Cabang"}
+                    </option>
                   ))}
                 </select>
                 <small>
                   {staffContext.role === "DOCTOR"
                     ? "Semua dokter internal aktif dengan akun portal dapat dipilih meskipun memiliki jadwal. Super Admin akan mengatur jadwal pengganti."
-                    : "Calon pengganti harus satu jabatan dan cabang serta tersedia pada tanggal yang diajukan."}
-                  {" "}Jika dipilih, ia perlu menyetujui sebelum pengajuan diproses.
+                    : "Calon pengganti dapat Admin Cabang atau Asisten di cabang yang sama, selama jam shift tidak bertumpang tindih."}
+                  {" "}Jika dipilih, ia perlu menyetujui sebelum pengajuan diproses. Jika tidak memilih, Super Admin dapat mencari pengganti kemudian.
                   {!isLoadingReplacementCandidates && replacementCandidates.length === 0 && (
                     staffContext.role === "DOCTOR"
                       ? " Tidak ada dokter internal aktif dengan akun portal yang dapat dipilih."
@@ -2590,9 +2756,9 @@ export function AttendancePortal() {
                       {group.rows.map((row) => (
                         <article className="portal-list-row" key={row.id}>
                           <div>
-                            <strong>{row.patientName ? `Pasien: ${row.patientName}` : row.treatmentName || (row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif referral pasien")}</strong>
+                            <strong>{row.patientName ? `Pasien: ${row.patientName}` : row.treatmentName || (row.type === "REFERRAL" ? "Insentif referral pasien" : row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif tindakan")}</strong>
                             <span>
-                              {row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif referral pasien"}
+                              {row.type === "REFERRAL" ? "Insentif referral pasien" : row.type === "ASSISTANT_TREATMENT" ? "Insentif tindakan asisten" : "Insentif tindakan"}
                               {row.treatmentName && row.patientName ? ` · ${row.treatmentName}` : ""}
                               {" · "}{row.branchName}
                             </span>
