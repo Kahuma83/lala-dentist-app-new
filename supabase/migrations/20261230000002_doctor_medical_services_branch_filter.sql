@@ -1,0 +1,2 @@
+-- Compatibility placeholder.
+-- The executable migration is 20261230000002_doctor_medical_services_filter.sql.
