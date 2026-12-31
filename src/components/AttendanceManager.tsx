@@ -245,10 +245,17 @@ export const AttendanceManager: React.FC = () => {
       showError("Data absensi tidak valid");
       return;
     }
+    if (!targetAttendanceForCheckout) {
+      showError("Data absensi tidak ditemukan.");
+      return;
+    }
 
     try {
       setIsSubmitting(true);
-      if (targetAttendanceForCheckout?.checkOutCorrectionStatus === "PENDING") {
+      if (
+        targetAttendanceForCheckout?.checkOutCorrectionStatus === "PENDING"
+        || (isSuper && !targetAttendanceForCheckout?.actualCheckOutAt)
+      ) {
         if (!isSuper) throw new Error("Hanya Super Admin yang dapat menyetujui koreksi check-out.");
         const checkOutAt = new Date(
           `${targetAttendanceForCheckout.date}T${checkOutForm.checkOutTime}:00+07:00`
@@ -601,7 +608,30 @@ export const AttendanceManager: React.FC = () => {
                         ) : att.checkOutCorrectionStatus === "RESOLVED" ? (
                           <span className="text-[11px] text-slate-500">Pulang tercatat langsung di cabang</span>
                         ) : att.actualCheckInAt && !att.actualCheckOutAt
-                          ? <span className="text-[11px] text-amber-700">Menunggu check-out mandiri</span>
+                          ? (
+                              <div className="flex flex-col items-end gap-1">
+                                <span className="text-[11px] text-amber-700">Menunggu check-out mandiri</span>
+                                {isSuper && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTargetAttendanceForCheckout(att);
+                                      setCheckOutForm({
+                                        attendanceId: att.id,
+                                        checkOutTime: att.scheduledEndAt || "17:00",
+                                        method: AttendanceMethod.WEB,
+                                        photoPath: "",
+                                        notes: ""
+                                      });
+                                      setIsCheckOutModalOpen(true);
+                                    }}
+                                    className="rounded-md bg-amber-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-700"
+                                  >
+                                    Koreksi pulang
+                                  </button>
+                                )}
+                              </div>
+                            )
                           : <span className="text-[11px] text-slate-400">Selesai</span>}
                       </td>
                     </tr>
@@ -789,8 +819,8 @@ export const AttendanceManager: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING"
-                    ? "Waktu Pulang yang Disetujui (WIB) *"
+                  {targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING" || isSuper
+                    ? "Waktu Pulang Koreksi (WIB) *"
                     : "Waktu Check-Out *"}
                 </label>
                 <input
@@ -851,7 +881,7 @@ export const AttendanceManager: React.FC = () => {
                 >
                   {isSubmitting
                     ? "Menyimpan..."
-                    : targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING"
+                    : targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING" || isSuper
                     ? "Setujui Koreksi"
                     : "Simpan Check-Out"}
                 </button>

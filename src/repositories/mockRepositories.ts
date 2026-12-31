@@ -42,6 +42,7 @@ import {
   CreateAbsenceInput,
   OvertimeRepository,
   OvertimeSummary,
+  LabRepository,
   MediaStorageRepository,
   MedicalRecordRepository,
   PromotionRepository,
@@ -56,6 +57,8 @@ import {
   getStoredBranchRMFormat
 } from "../utils/branchRMSettings";
 import { calculatePayrollTax } from "../utils/payrollTax";
+import { getDoctorShareBaseAmount } from "../utils/labCompensation";
+import { isGipalPrintService } from "../utils/gipal";
 import { isStaffOnInternshipAssignment } from "../utils/staffInternshipEligibility";
 import {
   getOperationalDateString,
@@ -73,6 +76,9 @@ import {
   QueueItem,
   LiveQueueSnapshot,
   TreatmentJob,
+  LabOrder,
+  GipalCase,
+  LabOrderPayment,
   TreatmentActivity,
   TreatmentActivityType,
   Invoice,
@@ -95,6 +101,7 @@ import {
   Staff,
   StaffInternshipAssignment,
   TreatmentPicStaffCandidate,
+  TreatmentPicCorrectionResult,
   StaffPosition,
   EmploymentStatus,
   DoctorBranchAssignment,
@@ -124,6 +131,9 @@ import {
   ChartOfAccount,
   JournalLine,
   JournalEntry,
+  BranchFinanceReviewRequest,
+  BranchFinanceReviewRequestStatus,
+  CreateBranchFinanceReviewRequestInput,
   RecurringExpensePlan,
   RecurringExpenseType,
   GeneralLedgerEntry,
@@ -169,6 +179,7 @@ import { isBranchMatch } from "../utils/branchUtils";
 import { allocateInvoiceNetToLines } from "../utils/invoiceLineAllocation";
 import { hasMockRecordedTreatmentInventoryUsage } from "../services/inventoryService";
 import { normalizeReferralServiceName } from "../utils/referralIncentives";
+import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
 
 const db = MockDatabase.getInstance();
 
@@ -2247,6 +2258,7 @@ export class MockBookingRepository implements BookingRepository {
   ): Promise<{
     booking: Booking;
     transferredAccrualCount: number;
+    createdReferralAccrualCount: number;
     updatedDraftPayrollCount: number;
   }> {
     if (currentUserRole !== UserRole.SUPER_ADMIN) {
@@ -2256,7 +2268,12 @@ export class MockBookingRepository implements BookingRepository {
     const booking = db.bookings.find((item) => item.id === bookingId);
     if (!booking) throw new Error("Booking tidak ditemukan.");
     if (referringStaffId === booking.referringStaffId) {
-      return { booking: { ...booking }, transferredAccrualCount: 0, updatedDraftPayrollCount: 0 };
+      return {
+        booking: { ...booking },
+        transferredAccrualCount: 0,
+        createdReferralAccrualCount: 0,
+        updatedDraftPayrollCount: 0
+      };
     }
 
     const targetStaff = referringStaffId
@@ -2446,6 +2463,7 @@ export class MockBookingRepository implements BookingRepository {
     return {
       booking: { ...booking },
       transferredAccrualCount: accruals.length,
+      createdReferralAccrualCount: 0,
       updatedDraftPayrollCount: affectedPayrollIds.size
     };
   }
@@ -2727,6 +2745,7 @@ export class MockBookingRepository implements BookingRepository {
       branchId: bookingData.branchId,
       doctorId: bookingData.doctorId,
       serviceId: bookingData.serviceId,
+      gipalCaseId: bookingData.gipalCaseId || null,
       bookingDateTime: bookingData.bookingDateTime,
       timeSlot: bookingData.timeSlot || bookingData.bookingDateTime.split("T")[1]?.substring(0, 5),
       notes: bookingData.notes || bookingData.complaint || "",
@@ -3718,6 +3737,7 @@ export class MockQueueRepository implements QueueRepository {
       treatment.visitId === occupiedQueue.visitId
       && treatment.status !== TreatmentJobStatus.SELESAI
       && treatment.status !== TreatmentJobStatus.DISERAHKAN
+      && treatment.status !== TreatmentJobStatus.MENUNGGU_LAB
       && treatment.status !== TreatmentJobStatus.DIBATALKAN
     );
     if (unfinishedTreatment) {
@@ -4051,7 +4071,30 @@ export class MockTreatmentRepository implements TreatmentRepository {
     if (!assistantStaffId) throw new Error("PIC kunjungan wajib diisi.");
     const visit = db.visits.find((item) => item.id === visitId);
     if (!visit) throw new Error("Kunjungan tidak ditemukan.");
-    if (userBranchId && !isBranchMatch(visit.branchId, userBranchId, db.branches)) {
+    const doctorId = currentUserId
+      ? db.userAccounts.find((account) => account.id === currentUserId)?.doctorId || currentUserId
+      : null;
+    const operationalDate = getOperationalDateString(visit.visitDateTime);
+    const doctorHasVisitBranchAssignment = Boolean(doctorId && (
+      db.doctors.some((doctor) =>
+        doctor.id === doctorId
+        && doctor.active
+        && Boolean(doctor.assignedBranchId)
+        && isBranchMatch(doctor.assignedBranchId, visit.branchId, db.branches)
+      )
+      || db.doctorBranchAssignments.some((assignment) =>
+        assignment.doctorId === doctorId
+        && assignment.active
+        && assignment.startDate <= operationalDate
+        && (!assignment.endDate || assignment.endDate >= operationalDate)
+        && isBranchMatch(assignment.branchId, visit.branchId, db.branches)
+      )
+    ));
+    if (
+      userBranchId
+      && !isBranchMatch(visit.branchId, userBranchId, db.branches)
+      && !doctorHasVisitBranchAssignment
+    ) {
       throw new Error("Dokter tidak memiliki akses ke cabang kunjungan ini.");
     }
     const assistant = db.staff.find((item) =>
@@ -4097,6 +4140,116 @@ export class MockTreatmentRepository implements TreatmentRepository {
       .filter((item) => item.status !== TreatmentJobStatus.DIBATALKAN)
       .forEach((item) => { item.picAssistantId = assistantStaffId || undefined; });
     db.saveToStorage();
+  }
+
+  async correctVisitAssistantPic(
+    visitId: string,
+    assistantStaffId: string,
+    reason: string,
+    currentUserRole?: UserRole
+  ): Promise<TreatmentPicCorrectionResult> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Hanya Super Admin yang dapat mengoreksi PIC tindakan.");
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 5 || cleanReason.length > 500) {
+      throw new Error("Alasan koreksi PIC wajib diisi 5 sampai 500 karakter.");
+    }
+    const visit = db.visits.find((item) => item.id === visitId);
+    if (!visit) throw new Error("Kunjungan tidak ditemukan.");
+    const assistant = db.staff.find((item) =>
+      item.id === assistantStaffId
+      && (item.position === StaffPosition.ASSISTANT || item.position === StaffPosition.BRANCH_ADMIN)
+      && item.active
+      && item.employmentStatus === EmploymentStatus.ACTIVE
+      && (
+        isBranchMatch(item.branchId, visit.branchId, db.branches)
+        || db.staffShiftAssignments.some((assignment) =>
+          assignment.staffId === item.id
+          && isBranchMatch(assignment.branchId, visit.branchId, db.branches)
+          && assignment.date === getOperationalDateString(visit.visitDateTime)
+          && assignment.active
+        )
+      )
+    );
+    if (!assistant) {
+      throw new Error("PIC pengganti harus Asisten atau Admin Cabang aktif yang bertugas di cabang pada tanggal kunjungan.");
+    }
+
+    const visitTreatments = db.treatmentJobs.filter((item) =>
+      item.visitId === visitId && item.status !== TreatmentJobStatus.DIBATALKAN
+    );
+    if (!visitTreatments.length) throw new Error("Tidak ada tindakan aktif pada kunjungan ini.");
+    if (!visitTreatments.some((item) =>
+      item.status === TreatmentJobStatus.SELESAI || item.status === TreatmentJobStatus.DISERAHKAN
+    )) {
+      throw new Error("Koreksi PIC hanya tersedia setelah tindakan selesai atau diserahkan.");
+    }
+
+    const picIds = [...new Set(visitTreatments
+      .map((item) => item.picAssistantId)
+      .filter((id): id is string => Boolean(id)))];
+    if (picIds.length > 1) {
+      throw new Error("PIC tindakan pada kunjungan ini tidak konsisten; periksa data sebelum mengoreksi.");
+    }
+    const visitAssignment = db.visitAssistantAssignments.find((item) => item.visitId === visitId);
+    const previousAssistantStaffId = visitAssignment?.assistantStaffId || picIds[0] || null;
+    if (visitAssignment?.assistantStaffId && picIds.some((id) => id !== visitAssignment.assistantStaffId)) {
+      throw new Error("PIC penugasan dan PIC tindakan tidak konsisten; periksa data sebelum mengoreksi.");
+    }
+    if (previousAssistantStaffId === assistantStaffId) {
+      return {
+        visitId,
+        previousAssistantStaffId,
+        assistantStaffId,
+        updatedTreatmentCount: 0,
+        removedAccrualCount: 0
+      };
+    }
+
+    const visitTreatmentIds = new Set(visitTreatments.map((item) => item.id));
+    const assistantStaffIds = new Set(db.staff
+      .filter((item) => item.position === StaffPosition.ASSISTANT || item.position === StaffPosition.BRANCH_ADMIN)
+      .map((item) => item.id));
+    const correctionAccruals = db.accruals.filter((accrual) =>
+      visitTreatmentIds.has(accrual.sourceId)
+      && assistantStaffIds.has(accrual.staffId)
+      && accrual.ruleIdSnapshot !== "STAFF_VISIT_REFERRAL_RP3000_V1"
+    );
+    const correctionAccrualIds = new Set(correctionAccruals.map((accrual) => accrual.id));
+    if (db.payrollItems.some((item) => item.sourceId && correctionAccrualIds.has(item.sourceId))) {
+      throw new Error("PIC tidak dapat dikoreksi karena insentif sudah masuk rincian payroll.");
+    }
+    if (db.journals.some((journal) =>
+      journal.sourceType === JournalSourceType.COMPENSATION
+      && journal.sourceId
+      && correctionAccrualIds.has(journal.sourceId)
+    )) {
+      throw new Error("PIC tidak dapat dikoreksi karena insentif sudah memiliki jurnal.");
+    }
+
+    db.accruals = db.accruals.filter((accrual) => !correctionAccrualIds.has(accrual.id));
+    if (visitAssignment) {
+      visitAssignment.assistantStaffId = assistantStaffId;
+      visitAssignment.confirmedAt = AppClock.nowISO();
+    } else {
+      db.visitAssistantAssignments.push({
+        visitId,
+        assistantStaffId,
+        confirmedBy: null,
+        confirmedAt: AppClock.nowISO()
+      });
+    }
+    visitTreatments.forEach((item) => { item.picAssistantId = assistantStaffId; });
+    db.saveToStorage();
+
+    return {
+      visitId,
+      previousAssistantStaffId,
+      assistantStaffId,
+      updatedTreatmentCount: visitTreatments.length,
+      removedAccrualCount: correctionAccruals.length
+    };
   }
 
   async listTreatmentsByBranch(
@@ -4331,6 +4484,71 @@ export class MockTreatmentRepository implements TreatmentRepository {
     return { ...job };
   }
 
+  async markTreatmentWaitingForLab(
+    id: string,
+    finalPriceData: { finalPriceSnapshot: number; patientApprovalConfirmed: boolean },
+    currentUserRole?: UserRole,
+    userBranchId?: string | null,
+    currentUserId?: string | null,
+    actorData?: { actorId?: string; actorRole?: UserRole; actorNameSnapshot?: string; notes?: string }
+  ): Promise<TreatmentJob> {
+    const job = db.treatmentJobs.find((treatment) => treatment.id === id);
+    if (!job) throw new Error("TreatmentJob tidak ditemukan");
+    if (job.status !== TreatmentJobStatus.DALAM_PROSES) {
+      throw new Error("Hanya tindakan dalam proses yang dapat ditandai menunggu lab.");
+    }
+
+    if (currentUserRole === UserRole.DOCTOR) {
+      if (!currentUserId || (job.assignedDoctorId || job.doctorId) !== currentUserId) {
+        throw new Error("Dokter tidak ditugaskan pada tindakan ini.");
+      }
+    } else if (
+      !(job.externalDoctorId
+        && (currentUserRole === UserRole.DOCTOR_ASSISTANT || currentUserRole === UserRole.SUPER_ADMIN))
+    ) {
+      throw new Error("Hanya Dokter atau petugas berwenang pada tindakan dokter eksternal yang dapat menandai Menunggu Lab.");
+    }
+    if (currentUserRole === UserRole.DOCTOR_ASSISTANT && userBranchId !== job.branchId) {
+      throw new Error("Asisten tidak memiliki izin tindakan di cabang ini.");
+    }
+
+    const service = db.services.find((item) => item.id === job.serviceId);
+    if (!service || !isLabOrderCandidateService(service)) {
+      throw new Error("Tindakan ini tidak terdaftar sebagai layanan yang memerlukan laboratorium.");
+    }
+    if (finalPriceData.patientApprovalConfirmed !== true) {
+      throw new Error("Konfirmasi bahwa pasien menyetujui harga final sebelum tindakan wajib dicatat.");
+    }
+    if (!Number.isSafeInteger(finalPriceData.finalPriceSnapshot)
+      || finalPriceData.finalPriceSnapshot < 0
+      || finalPriceData.finalPriceSnapshot > Number.MAX_SAFE_INTEGER) {
+      throw new Error("Harga final harus berupa angka Rupiah bulat dan tidak boleh negatif.");
+    }
+
+    const now = AppClock.nowISO();
+    const previousPrice = job.priceSnapshot;
+    job.priceSnapshot = finalPriceData.finalPriceSnapshot;
+    job.status = TreatmentJobStatus.MENUNGGU_LAB;
+    job.updatedAt = now;
+    await new MockTreatmentActivityRepository().addActivity({
+      treatmentId: job.id,
+      actorId: actorData?.actorId || currentUserId || job.doctorId || "actor-system",
+      actorRole: actorData?.actorRole || currentUserRole || UserRole.DOCTOR,
+      actorNameSnapshot: actorData?.actorNameSnapshot || job.doctorNameSnapshot,
+      activityType: TreatmentActivityType.OTHER,
+      notes: `Harga final Rp ${finalPriceData.finalPriceSnapshot.toLocaleString("id-ID")} disepakati pasien sebelum tindakan menunggu lab${previousPrice == null ? "" : ` (estimasi sebelumnya Rp ${previousPrice.toLocaleString("id-ID")})`}.`
+    }, currentUserRole, userBranchId, currentUserId);
+    await new MockTreatmentActivityRepository().addActivity({
+      treatmentId: job.id,
+      actorId: actorData?.actorId || currentUserId || job.doctorId || "actor-system",
+      actorRole: actorData?.actorRole || currentUserRole || UserRole.DOCTOR,
+      actorNameSnapshot: actorData?.actorNameSnapshot || job.doctorNameSnapshot,
+      activityType: TreatmentActivityType.WAITING_FOR_LAB,
+      notes: actorData?.notes || "Kunjungan ditutup sementara; tindakan menunggu hasil laboratorium."
+    }, currentUserRole, userBranchId, currentUserId);
+    return { ...job };
+  }
+
   async cancelTreatmentJob(
     id: string,
     reason: string,
@@ -4448,16 +4666,36 @@ export class MockTreatmentRepository implements TreatmentRepository {
       throw new Error("Asisten tidak memiliki izin tindakan di cabang ini");
     }
 
-    // State Transition Check: MUST be DALAM_PROSES
-    if (job.status !== TreatmentJobStatus.DALAM_PROSES) {
-      throw new Error("Transisi status tidak valid: Treatment hanya dapat diselesaikan dari status DALAM_PROSES");
+    if (
+      currentUserRole === UserRole.DOCTOR
+      && job.status === TreatmentJobStatus.DALAM_PROSES
+      && isGipalPrintService(job.serviceNameSnapshot)
+    ) {
+      throw new Error("Cetak GIPAL wajib menunggu hasil laboratorium sebelum dapat diselesaikan.");
+    }
+
+    const waitingLabOrder = job.status === TreatmentJobStatus.MENUNGGU_LAB
+      ? db.labOrders.find((order) =>
+        order.treatmentJobId === id
+        && order.status === "RECEIVED"
+        && Boolean(order.invoiceReceivedAt)
+        && order.invoiceAmount != null
+      )
+      : null;
+    if (job.status !== TreatmentJobStatus.DALAM_PROSES && !waitingLabOrder) {
+      throw new Error("Tindakan Menunggu Lab baru dapat diselesaikan setelah order diterima dan nota lab dicatat.");
     }
     if (!job.startedAt) {
       throw new Error("Treatment tidak dapat diselesaikan tanpa startedAt");
     }
     if (completionData) {
-      if (currentUserRole !== UserRole.DOCTOR) {
-        throw new Error("Hanya dokter penanggung jawab yang dapat mencatat harga final tindakan.");
+      const canRecordFinalPrice = job.externalDoctorId
+        ? currentUserRole === UserRole.SUPER_ADMIN
+          || (currentUserRole === UserRole.DOCTOR_ASSISTANT && userBranchId === job.branchId)
+          || currentUserRole === UserRole.DOCTOR
+        : currentUserRole === UserRole.DOCTOR;
+      if (!canRecordFinalPrice) {
+        throw new Error("Harga final hanya dapat dicatat Dokter atau petugas berwenang.");
       }
       if (!completionData.patientApprovalConfirmed) {
         throw new Error("Konfirmasi bahwa pasien menyetujui harga final sebelum tindakan wajib dicatat.");
@@ -4505,7 +4743,7 @@ export class MockTreatmentRepository implements TreatmentRepository {
         actorRole: actorData?.actorRole || currentUserRole || UserRole.DOCTOR,
         actorNameSnapshot: actorData?.actorNameSnapshot || job.doctorNameSnapshot || "Petugas Klinik",
         activityType: TreatmentActivityType.OTHER,
-        notes: `Harga final Rp ${completionData.finalPriceSnapshot.toLocaleString("id-ID")} dicatat setelah tindakan. Dokter mengonfirmasi pasien telah menyetujuinya sebelum tindakan${previousPrice == null ? "" : ` (estimasi sebelumnya Rp ${previousPrice.toLocaleString("id-ID")})`}.`
+        notes: `Harga final Rp ${completionData.finalPriceSnapshot.toLocaleString("id-ID")} dicatat setelah tindakan. Nominal telah dijelaskan dan disetujui pasien sebelum tindakan${job.externalDoctorId ? " sesuai arahan dokter eksternal" : " oleh dokter penanggung jawab"}${previousPrice == null ? "" : ` (estimasi sebelumnya Rp ${previousPrice.toLocaleString("id-ID")})`}.`
       }, currentUserRole, userBranchId, currentUserId);
     }
 
@@ -4868,6 +5106,27 @@ export class MockInvoiceRepository implements InvoiceRepository {
     return db.invoices.map((i: Invoice) => ({ ...i }));
   }
 
+  async getPaidInvoicesUpdatedBetween(
+    startAt: string,
+    endAt: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<Invoice[]> {
+    const invoices = await this.getInvoices(currentUserRole, userBranchId);
+    const startTime = new Date(startAt).getTime();
+    const endTime = new Date(endAt).getTime();
+    if (Number.isNaN(startTime) || Number.isNaN(endTime) || startTime >= endTime) {
+      throw new Error("Rentang waktu invoice untuk sinkronisasi tidak valid.");
+    }
+    return invoices.filter((invoice) => {
+      const updatedAt = new Date(invoice.updatedAt).getTime();
+      return invoice.status === InvoiceStatus.PAID
+        && !Number.isNaN(updatedAt)
+        && updatedAt >= startTime
+        && updatedAt < endTime;
+    });
+  }
+
   async getInvoicePage(
     filters: InvoicePageFilters,
     currentUserRole?: UserRole,
@@ -5014,11 +5273,12 @@ export class MockInvoiceRepository implements InvoiceRepository {
     }
 
     const visitTreatments = db.treatmentJobs.filter((treatment) => treatment.visitId === data.visitId);
-    const completedTreatments = visitTreatments.filter((treatment) =>
+    const invoiceableTreatments = visitTreatments.filter((treatment) =>
       treatment.status === TreatmentJobStatus.SELESAI
       || treatment.status === TreatmentJobStatus.DISERAHKAN
+      || treatment.status === TreatmentJobStatus.MENUNGGU_LAB
     );
-    const lastTreatmentDate = completedTreatments
+    const lastTreatmentDate = invoiceableTreatments
       .map((treatment) => treatment.completedAt || treatment.handedOverAt || treatment.updatedAt || treatment.createdAt)
       .map(getOperationalDateString)
       .filter(Boolean)
@@ -5045,15 +5305,16 @@ export class MockInvoiceRepository implements InvoiceRepository {
       const planIsClosed = visitTreatments.every((treatment) =>
         treatment.status === TreatmentJobStatus.SELESAI
         || treatment.status === TreatmentJobStatus.DISERAHKAN
+        || treatment.status === TreatmentJobStatus.MENUNGGU_LAB
         || treatment.status === TreatmentJobStatus.DIBATALKAN
       );
       const linkedIds = new Set(linkedTreatmentIds);
-      if (!planIsClosed || completedTreatments.length === 0) {
-        throw new Error("Invoice hanya dapat dibuat setelah semua rencana selesai atau dibatalkan dan ada tindakan yang selesai.");
+      if (!planIsClosed || invoiceableTreatments.length === 0) {
+        throw new Error("Invoice hanya dapat dibuat setelah semua rencana selesai, menunggu lab, atau dibatalkan dan ada tindakan yang dapat ditagihkan.");
       }
-      if (linkedIds.size !== completedTreatments.length
-        || completedTreatments.some((treatment) => !linkedIds.has(treatment.id))) {
-        throw new Error("Invoice harus memuat seluruh tindakan selesai dan tidak boleh memuat rencana yang dibatalkan.");
+      if (linkedIds.size !== invoiceableTreatments.length
+        || invoiceableTreatments.some((treatment) => !linkedIds.has(treatment.id))) {
+        throw new Error("Invoice harus memuat seluruh tindakan selesai atau menunggu lab dan tidak boleh memuat rencana yang dibatalkan.");
       }
     }
 
@@ -5707,6 +5968,12 @@ export class MockCompensationRepository implements CompensationRepository {
     return db.accruals.map((a: CompensationAccrual) => ({ ...a }));
   }
 
+  async getCompensationAccrualsForSource(sourceId: string): Promise<CompensationAccrual[]> {
+    return db.accruals
+      .filter((accrual: CompensationAccrual) => accrual.sourceId === sourceId)
+      .map((accrual: CompensationAccrual) => ({ ...accrual }));
+  }
+
   async getIncentiveAdjustments(): Promise<CompensationIncentiveAdjustment[]> {
     return [];
   }
@@ -5846,6 +6113,16 @@ export class MockCompensationRepository implements CompensationRepository {
     const existingAccruals = db.accruals.filter((accrual: CompensationAccrual) => accrual.sourceId === job.id);
     const existingRuleKeys = new Set(existingAccruals.map((accrual) => `${accrual.staffId}:${accrual.ruleIdSnapshot}`));
     const createdAccruals: CompensationAccrual[] = [...existingAccruals];
+    const service = db.services.find((item: MasterService) => item.id === job.serviceId);
+    if (!service) throw new Error("Layanan tindakan tidak ditemukan saat menghitung kompensasi.");
+    const labOrder = db.labOrders.find((order) =>
+      order.treatmentJobId === treatmentJobId && order.status !== "CANCELLED"
+    );
+    const requiresLab = Boolean(service.requiresLab || labOrder);
+    const labInvoiceAmount = labOrder?.invoiceReceivedAt && labOrder.invoiceAmount != null
+      ? labOrder.invoiceAmount
+      : null;
+    const doctorShareBaseAmount = getDoctorShareBaseAmount(baseAmount, requiresLab, labInvoiceAmount);
 
     const isRuleEffectiveOnDate = (rule: StaffCompensationRule, dateStr: string) => {
       if (!rule.isActive) return false;
@@ -5869,12 +6146,15 @@ export class MockCompensationRepository implements CompensationRepository {
     );
     for (const rule of doctorRules) {
       if (rule.ruleTypeSnapshot === "BASE_SALARY" || rule.ruleTypeSnapshot === "DOCTOR_SITTING_FEE" || rule.ruleTypeSnapshot === "TAX_PERCENTAGE") continue;
+      if (requiresLab && doctorShareBaseAmount === null) continue;
       if (rule.serviceId && rule.serviceId !== job.serviceId) continue;
       if (existingRuleKeys.has(`${job.doctorId}:${rule.id}`)) continue;
+      const ruleBaseAmount = requiresLab ? doctorShareBaseAmount : baseAmount;
+      if (ruleBaseAmount === null) continue;
 
       let amount = 0;
       if (rule.ruleTypeSnapshot === "PERCENTAGE") {
-        amount = Math.round((baseAmount * rule.valueSnapshot) / 100);
+        amount = Math.round((ruleBaseAmount * rule.valueSnapshot) / 100);
       } else if (rule.ruleTypeSnapshot === "FIXED_PER_TREATMENT") {
         amount = rule.valueSnapshot;
       }
@@ -5886,7 +6166,7 @@ export class MockCompensationRepository implements CompensationRepository {
         ruleIdSnapshot: rule.id,
         ruleTypeSnapshot: rule.ruleTypeSnapshot,
         valueSnapshot: rule.valueSnapshot,
-        baseAmountSnapshot: baseAmount,
+        baseAmountSnapshot: ruleBaseAmount,
         amount,
         sourceId: job.id,
         accruedAt: now
@@ -6081,6 +6361,18 @@ export class MockCompensationRepository implements CompensationRepository {
     }
 
     return createdAccruals;
+  }
+
+  async correctAccrualDate(
+    _id: string,
+    _accruedDate: string,
+    _reason: string,
+    currentUserRole?: UserRole
+  ): Promise<CompensationAccrual> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat mengoreksi periode akrual.");
+    }
+    throw new Error("Koreksi periode akrual memerlukan database Supabase.");
   }
 
   async deleteAccrual(id: string, currentUserRole?: UserRole): Promise<boolean> {
@@ -6474,6 +6766,46 @@ export class MockPayrollRepository implements PayrollRepository {
     return { ...payroll };
   }
 
+  async cancelApprovedUnpostedPayroll(
+    id: string,
+    reason: string,
+    transferNotMadeConfirmed: boolean,
+    currentUserRole?: UserRole
+  ): Promise<boolean> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: hanya Super Admin yang dapat membatalkan payroll APPROVED.");
+    }
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 5 || normalizedReason.length > 500) {
+      throw new Error("Alasan pembatalan harus berisi 5 sampai 500 karakter.");
+    }
+    if (!transferNotMadeConfirmed) {
+      throw new Error("Konfirmasi bahwa gaji belum ditransfer wajib diberikan.");
+    }
+    const payrollIndex = db.payrolls.findIndex((payroll: MonthlyPayroll) => payroll.id === id);
+    if (payrollIndex < 0) throw new Error("Payroll tidak ditemukan atau tidak dapat dibatalkan.");
+    const payroll = db.payrolls[payrollIndex];
+    if (payroll.status !== PayrollStatus.APPROVED) {
+      throw new Error("Hanya payroll APPROVED yang belum dibayar yang dapat dibatalkan.");
+    }
+    if ((db.journals || []).some((journal: JournalEntry) =>
+      journal.sourceType === JournalSourceType.PAYROLL && journal.sourceId === id
+    )) {
+      throw new Error("Payroll memiliki riwayat jurnal dan tidak dapat dibatalkan.");
+    }
+    const payrollItems = (db.payrollItems || []).filter((item: PayrollItem) => item.payrollId === id);
+    db.payrollCancellationAudits.push({
+      payrollId: id,
+      payrollSnapshot: JSON.parse(JSON.stringify(payroll)),
+      payrollItemsSnapshot: JSON.parse(JSON.stringify(payrollItems)),
+      reason: normalizedReason,
+      cancelledAt: AppClock.nowISO()
+    });
+    db.payrollItems = (db.payrollItems || []).filter((item: PayrollItem) => item.payrollId !== id);
+    db.payrolls.splice(payrollIndex, 1);
+    return true;
+  }
+
   private async handlePayrollAccounting(payroll: MonthlyPayroll) {
     const journalRepo = new MockAccountingRepository();
     const staff = db.staff.find(s => s.id === payroll.staffId);
@@ -6706,6 +7038,7 @@ export class MockConfigurationRepository implements ConfigurationRepository {
       basePrice: data.basePrice,
       estimatedDurationMinutes: data.estimatedDurationMinutes,
       category: data.category,
+      requiresLab: data.requiresLab ?? false,
       displayOrder: data.displayOrder || db.services.length + 1,
       isActive: data.isActive !== undefined ? data.isActive : true,
       createdAt: now,
@@ -7933,20 +8266,11 @@ export class MockAccountingRepository implements AccountingRepository {
     currentUserRole?: UserRole,
     userBranchId?: string | null
   ): Promise<IncomeStatementReport> {
-    if (
-      currentUserRole === UserRole.DOCTOR ||
-      currentUserRole === UserRole.DOCTOR_ASSISTANT ||
-      currentUserRole === UserRole.PATIENT
-    ) {
-      throw new Error("Akses ditolak: Hanya Administrator yang dapat melihat Laporan Keuangan");
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat melihat Laporan Laba Rugi");
     }
 
-    const effectiveBranchId =
-      currentUserRole === UserRole.BRANCH_ADMIN
-        ? userBranchId
-        : query?.branchId === "ALL"
-        ? undefined
-        : query?.branchId;
+    const effectiveBranchId = query?.branchId === "ALL" ? undefined : query?.branchId;
 
     // Filter valid POSTED journals
     const validJournals = (db.journals || []).filter((j: JournalEntry) => {
@@ -7964,6 +8288,7 @@ export class MockAccountingRepository implements AccountingRepository {
     });
 
     const revenueMap = new Map<string, { code: string; name: string; category: AccountCategory; amount: number }>();
+    const dailyRevenueMap = new Map<string, number>();
     const expenseMap = new Map<string, { code: string; name: string; category: AccountCategory; amount: number }>();
 
     for (const j of validJournals) {
@@ -7977,6 +8302,10 @@ export class MockAccountingRepository implements AccountingRepository {
           const curr = revenueMap.get(acc.id) || { code: acc.code, name: acc.name, category: acc.accountCategory, amount: 0 };
           curr.amount += netCredit;
           revenueMap.set(acc.id, curr);
+          dailyRevenueMap.set(
+            j.journalDate,
+            (dailyRevenueMap.get(j.journalDate) || 0) + netCredit
+          );
         } else if (acc.accountType === AccountType.EXPENSE) {
           // Expense normal balance DEBIT (Debit - Credit)
           const netDebit = l.debit - l.credit;
@@ -8008,6 +8337,9 @@ export class MockAccountingRepository implements AccountingRepository {
       .sort((a, b) => a.accountCode.localeCompare(b.accountCode));
 
     const totalRevenue = revenues.reduce((s, r) => s + r.amount, 0);
+    const dailyRevenues = Array.from(dailyRevenueMap.entries())
+      .map(([date, amount]) => ({ date, amount }))
+      .sort((a, b) => a.date.localeCompare(b.date));
     const totalExpense = expenses.reduce((s, e) => s + e.amount, 0);
 
     const branch = effectiveBranchId ? (db.branches || []).find(b => b.id === effectiveBranchId) : null;
@@ -8018,12 +8350,93 @@ export class MockAccountingRepository implements AccountingRepository {
       dateFrom: query?.dateFrom,
       dateTo: query?.dateTo,
       revenues,
+      dailyRevenues,
       totalRevenue,
       expenses,
       totalExpense,
       netIncome: totalRevenue - totalExpense,
       generatedAt: AppClock.nowISO()
     };
+  }
+
+  async listBranchFinanceReviewRequests(
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<BranchFinanceReviewRequest[]> {
+    const store = MockDatabase.getInstance();
+    if (currentUserRole === UserRole.SUPER_ADMIN) {
+      return [...store.branchFinanceReviewRequests].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+    if (currentUserRole !== UserRole.BRANCH_ADMIN || !userBranchId) {
+      throw new Error("Akses ditolak: Hanya admin cabang atau Super Admin yang dapat melihat permintaan pengecekan.");
+    }
+    return store.branchFinanceReviewRequests
+      .filter((request) => request.branchId === userBranchId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createBranchFinanceReviewRequest(
+    input: CreateBranchFinanceReviewRequestInput,
+    submittedByName: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<BranchFinanceReviewRequest> {
+    if (currentUserRole !== UserRole.BRANCH_ADMIN || !userBranchId) {
+      throw new Error("Akses ditolak: Hanya admin cabang yang dapat mengajukan pengecekan.");
+    }
+    const description = input.description.trim();
+    if (description.length < 5 || description.length > 2000) {
+      throw new Error("Keterangan wajib diisi 5 sampai 2000 karakter.");
+    }
+    if (input.differenceAmount !== undefined && (!Number.isFinite(input.differenceAmount) || input.differenceAmount < 0)) {
+      throw new Error("Nominal selisih tidak valid.");
+    }
+    const now = AppClock.nowISO();
+    const request: BranchFinanceReviewRequest = {
+      id: `finance-review-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      branchId: userBranchId,
+      submittedByName: submittedByName.trim() || "Admin Cabang",
+      category: input.category,
+      transactionDate: input.transactionDate || null,
+      reference: input.reference?.trim() || null,
+      differenceAmount: input.differenceAmount ?? null,
+      description,
+      status: "PENDING",
+      ownerResponse: null,
+      reviewedByName: null,
+      createdAt: now,
+      updatedAt: now,
+      reviewedAt: null
+    };
+    const store = MockDatabase.getInstance();
+    store.branchFinanceReviewRequests.unshift(request);
+    store.saveToStorage();
+    return { ...request };
+  }
+
+  async updateBranchFinanceReviewRequest(
+    id: string,
+    status: Exclude<BranchFinanceReviewRequestStatus, "PENDING">,
+    ownerResponse: string,
+    _reviewedByName: string,
+    currentUserRole?: UserRole
+  ): Promise<BranchFinanceReviewRequest> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat menindaklanjuti permintaan.");
+    }
+    const store = MockDatabase.getInstance();
+    const request = store.branchFinanceReviewRequests.find((item) => item.id === id);
+    if (!request) throw new Error("Permintaan pengecekan tidak ditemukan.");
+    const now = AppClock.nowISO();
+    Object.assign(request, {
+      status,
+      ownerResponse: ownerResponse.trim() || null,
+      reviewedByName: _reviewedByName.trim() || "Super Admin",
+      updatedAt: now,
+      reviewedAt: now
+    });
+    store.saveToStorage();
+    return { ...request };
   }
 
   async getTrialBalanceReport(
@@ -8637,7 +9050,11 @@ export class MockAttendanceRepository implements AttendanceRepository {
       throw new Error("Hanya Super Admin yang dapat menyetujui koreksi check-out.");
     }
     const attendance = db.attendances.find((row) => row.id === input.attendanceId);
-    if (!attendance || attendance.checkOutCorrectionStatus !== "PENDING" || attendance.actualCheckOutAt) {
+    if (
+      !attendance ||
+      attendance.actualCheckOutAt ||
+      (attendance.checkOutCorrectionStatus !== "PENDING" && attendance.checkOutCorrectionStatus != null)
+    ) {
       throw new Error("Permintaan koreksi check-out tidak ditemukan atau sudah diproses.");
     }
     const checkOutAt = input.checkOutAt.includes("T")
@@ -9035,6 +9452,65 @@ export class MockOvertimeRepository implements OvertimeRepository {
     record.rejectionReason = reason;
     record.updatedAt = AppClock.nowISO();
     record.updatedBy = approverName;
+    return JSON.parse(JSON.stringify(record));
+  }
+
+  async resetAndResubmit(id: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord> {
+    const db = MockDatabase.getInstance();
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat membatalkan penolakan lembur.");
+    }
+
+    const record = db.overtimes.find(o => o.id === id);
+    if (!record) {
+      throw new Error("OvertimeRecord tidak ditemukan");
+    }
+    if (record.status !== OvertimeStatus.REJECTED) {
+      throw new Error("Hanya lembur berstatus REJECTED yang dapat dibatalkan dan diajukan ulang.");
+    }
+    if (isStaffOnInternshipAssignment(
+      db.staffInternshipAssignments,
+      record.staffId,
+      record.branchId,
+      record.date
+    )) {
+      throw new Error("Staff yang sedang magang di cabang ini tidak berhak menerima lembur.");
+    }
+
+    const attendance = db.attendances.find(a => a.id === record.attendanceId);
+    if (
+      !attendance ||
+      !attendance.actualCheckOutAt ||
+      !attendance.scheduledEndAt ||
+      attendance.scheduledEndAt === "-"
+    ) {
+      throw new Error("Absensi tidak memiliki jadwal selesai atau check-out aktual untuk menghitung ulang lembur.");
+    }
+
+    const schedEndDate = new Date(toOperationalDateTime(attendance.date, attendance.scheduledEndAt.padStart(5, "0")));
+    const actualEndDate = new Date(attendance.actualCheckOutAt);
+    const overtimeMinutes = Math.max(0, Math.floor((actualEndDate.getTime() - schedEndDate.getTime()) / 60_000));
+    if (overtimeMinutes <= 0) {
+      throw new Error("Tidak ada lembur aktual setelah jadwal/check-out dikoreksi.");
+    }
+
+    record.scheduledEndAt = attendance.scheduledEndAt;
+    record.actualEndAt = attendance.actualCheckOutAt;
+    record.overtimeMinutes = overtimeMinutes;
+    record.overtimeHours = Number((overtimeMinutes / 60).toFixed(2));
+    record.status = OvertimeStatus.SUBMITTED;
+    record.approvedOvertimeMinutes = null;
+    record.isNationalHoliday = false;
+    record.calculationMethod = null;
+    record.hourlyRateSnapshot = null;
+    record.overtimeAmountSnapshot = null;
+    record.approvedBy = null;
+    record.approvedAt = null;
+    record.rejectedBy = null;
+    record.rejectedAt = null;
+    record.rejectionReason = null;
+    record.updatedAt = AppClock.nowISO();
+    record.updatedBy = currentUserRole;
     return JSON.parse(JSON.stringify(record));
   }
 
@@ -9799,5 +10275,385 @@ export class MockBackupRepository implements BackupRepository {
       storageUsageBytes: storageUsage,
       recentJobs: jobs.slice(0, 10)
     };
+  }
+}
+
+export class MockLabRepository implements LabRepository {
+  private gipalCases: GipalCase[] = [];
+
+  private correctMockInvoicePrice(
+    order: LabOrder,
+    newTreatmentPrice: number,
+    reason: string
+  ): {
+    invoiceId: string;
+    invoiceNumber: string;
+    previousTreatmentPrice: number;
+    newTreatmentPrice: number;
+    paidAmount: number;
+    outstandingAmount: number;
+    status: InvoiceStatus;
+    idempotent: boolean;
+  } {
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 5 || normalizedReason.length > 500) {
+      throw new Error("Alasan koreksi harga wajib diisi 5 sampai 500 karakter.");
+    }
+    if (!Number.isSafeInteger(newTreatmentPrice) || newTreatmentPrice <= 0) {
+      throw new Error("Harga baru tindakan harus berupa Rupiah bulat lebih besar dari nol.");
+    }
+    if (order.patientInvoicePriceAdjustedAt) {
+      if (order.patientInvoiceNewTreatmentPrice !== newTreatmentPrice) {
+        throw new Error("Koreksi harga invoice untuk order lab ini sudah pernah dicatat.");
+      }
+      const invoice = db.invoices.find((item) =>
+        db.invoiceItems.some((line) => line.invoiceId === item.id && line.treatmentJobId === order.treatmentJobId)
+      );
+      if (!invoice) throw new Error("Invoice tindakan tidak ditemukan.");
+      if (!invoice.invoiceNumber) throw new Error("Nomor invoice tindakan tidak tersedia.");
+      return {
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        previousTreatmentPrice: newTreatmentPrice,
+        newTreatmentPrice,
+        paidAmount: invoice.paidAmount,
+        outstandingAmount: invoice.outstandingAmount,
+        status: invoice.status,
+        idempotent: true
+      };
+    }
+
+    const item = db.invoiceItems.find((line) => line.treatmentJobId === order.treatmentJobId);
+    if (!item) throw new Error("Invoice belum memiliki item yang tertaut ke tindakan ini.");
+    if (item.quantity !== 1) {
+      throw new Error("Koreksi harga otomatis hanya dapat dilakukan untuk item tindakan dengan kuantitas satu.");
+    }
+    const invoice = db.invoices.find((entry) => entry.id === item.invoiceId);
+    if (!invoice) throw new Error("Invoice tindakan tidak ditemukan.");
+    if (!invoice.invoiceNumber) throw new Error("Nomor invoice tindakan tidak tersedia.");
+    if (
+      invoice.status !== InvoiceStatus.OPEN
+      && invoice.status !== InvoiceStatus.PAID
+      && invoice.status !== InvoiceStatus.PARTIALLY_PAID
+    ) {
+      throw new Error("Koreksi harga hanya tersedia untuk invoice aktif yang belum dibatalkan.");
+    }
+
+    const previousTreatmentPrice = item.amount;
+    const totalAmount = db.invoiceItems
+      .filter((line) => line.invoiceId === invoice.id)
+      .reduce((sum, line) => sum + line.amount, 0)
+      - item.amount
+      + newTreatmentPrice;
+    const netAmount = Math.max(0, totalAmount - invoice.discountAmount + invoice.taxAmount);
+    if (netAmount < invoice.paidAmount) {
+      throw new Error("Harga baru membuat pembayaran melebihi tagihan. Proses pengembalian dana harus diselesaikan terpisah.");
+    }
+
+    item.unitPriceSnapshot = newTreatmentPrice;
+    item.amount = newTreatmentPrice;
+    invoice.totalAmount = totalAmount;
+    invoice.netAmount = netAmount;
+    invoice.outstandingAmount = netAmount - invoice.paidAmount;
+    invoice.status = netAmount === invoice.paidAmount
+      ? InvoiceStatus.PAID
+      : invoice.paidAmount > 0
+        ? InvoiceStatus.PARTIALLY_PAID
+        : InvoiceStatus.OPEN;
+    invoice.updatedAt = AppClock.nowISO();
+    order.patientInvoicePriceAdjustedAt = invoice.updatedAt;
+    order.patientInvoiceNewTreatmentPrice = newTreatmentPrice;
+    order.updatedAt = invoice.updatedAt;
+    db.saveToStorage();
+
+    return {
+      invoiceId: invoice.id,
+      invoiceNumber: invoice.invoiceNumber,
+      previousTreatmentPrice,
+      newTreatmentPrice,
+      paidAmount: invoice.paidAmount,
+      outstandingAmount: invoice.outstandingAmount,
+      status: invoice.status,
+      idempotent: false
+    };
+  }
+
+  async getLabOrders(branchId?: string | null): Promise<LabOrder[]> {
+    return db.labOrders
+      .filter((order) => !branchId || order.branchId === branchId)
+      .map((order) => ({ ...order }));
+  }
+
+  async getGipalCases(branchId?: string | null): Promise<GipalCase[]> {
+    return this.gipalCases
+      .filter((gipalCase) => !branchId || gipalCase.branchId === branchId)
+      .map((gipalCase) => ({ ...gipalCase }));
+  }
+
+  async createGipalCase(data: {
+    invoiceId: string;
+    printTreatmentJobId: string;
+    printInvoiceItemId: string;
+    insertionInvoiceItemId: string;
+  }): Promise<GipalCase> {
+    const printTreatment = db.treatmentJobs.find((treatment) => treatment.id === data.printTreatmentJobId);
+    const invoice = db.invoices.find((item) => item.id === data.invoiceId);
+    const printItem = db.invoiceItems.find((item) => item.id === data.printInvoiceItemId && item.invoiceId === data.invoiceId);
+    const insertionItem = db.invoiceItems.find((item) => item.id === data.insertionInvoiceItemId && item.invoiceId === data.invoiceId);
+    if (!printTreatment || !invoice || !printItem || !insertionItem) {
+      throw new Error("Invoice atau item tindakan GIPAL tidak ditemukan.");
+    }
+    if (printItem.treatmentJobId !== data.printTreatmentJobId || insertionItem.treatmentJobId) {
+      throw new Error("Item invoice tidak sesuai dengan tahap Cetak dan Insersi GIPAL.");
+    }
+    const now = AppClock.nowISO();
+    const gipalCase: GipalCase = {
+      id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `gipal-case-${Date.now()}`,
+      patientId: invoice.patientId,
+      branchId: invoice.branchId,
+      invoiceId: invoice.id,
+      printTreatmentJobId: data.printTreatmentJobId,
+      printInvoiceItemId: data.printInvoiceItemId,
+      insertionInvoiceItemId: data.insertionInvoiceItemId,
+      insertionBookingId: null,
+      insertionTreatmentJobId: null,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.gipalCases.push(gipalCase);
+    return { ...gipalCase };
+  }
+
+  async linkGipalInsertion(caseId: string, treatmentJobId: string): Promise<GipalCase> {
+    const gipalCase = this.gipalCases.find((item) => item.id === caseId);
+    const treatment = db.treatmentJobs.find((item) => item.id === treatmentJobId);
+    const invoiceItem = gipalCase && db.invoiceItems.find((item) =>
+      item.id === gipalCase.insertionInvoiceItemId && item.invoiceId === gipalCase.invoiceId
+    );
+    if (!gipalCase || !treatment || !invoiceItem) {
+      throw new Error("Kasus GIPAL atau tindakan Insersi tidak ditemukan.");
+    }
+    if (treatment.patientId !== gipalCase.patientId || treatment.branchId !== gipalCase.branchId) {
+      throw new Error("Tindakan Insersi harus milik pasien dan cabang yang sama.");
+    }
+    if (gipalCase.insertionTreatmentJobId && gipalCase.insertionTreatmentJobId !== treatmentJobId) {
+      throw new Error("Kasus GIPAL ini sudah memiliki tindakan Insersi.");
+    }
+    if (invoiceItem.treatmentJobId && invoiceItem.treatmentJobId !== treatmentJobId) {
+      throw new Error("Item paket Insersi sudah ditautkan ke tindakan lain.");
+    }
+    invoiceItem.treatmentJobId = treatmentJobId;
+    gipalCase.insertionTreatmentJobId = treatmentJobId;
+    gipalCase.updatedAt = AppClock.nowISO();
+    return { ...gipalCase };
+  }
+
+  async getLabOrderPayments(orderIds?: string[]): Promise<LabOrderPayment[]> {
+    return db.labOrderPayments
+      .filter((payment) => !orderIds || orderIds.includes(payment.labOrderId))
+      .map((payment) => ({ ...payment }));
+  }
+
+  async createLabOrder(data: {
+    treatmentJobId: string;
+    branchId: string;
+    labName: string;
+    expectedAt?: string | null;
+    createdBy?: string;
+  }): Promise<LabOrder> {
+    if (db.labOrders.some((order) => order.treatmentJobId === data.treatmentJobId)) {
+      throw new Error("Tindakan ini sudah memiliki order laboratorium.");
+    }
+    const treatment = db.treatmentJobs.find((item) => item.id === data.treatmentJobId);
+    if (!treatment) throw new Error("Tindakan untuk order laboratorium tidak ditemukan.");
+    if (treatment.branchId !== data.branchId) {
+      throw new Error("Order laboratorium harus dibuat pada cabang tindakan.");
+    }
+    if (treatment.status !== TreatmentJobStatus.MENUNGGU_LAB) {
+      throw new Error("Dokter harus menandai tindakan Menunggu Lab sebelum order dibuat.");
+    }
+    const service = db.services.find((item) => item.id === treatment.serviceId);
+    if (!service || !isLabOrderCandidateService(service)) {
+      throw new Error("Order laboratorium hanya dapat dibuat untuk layanan yang memerlukan lab.");
+    }
+    const now = AppClock.nowISO();
+    const order: LabOrder = {
+      id: `lab-order-${Date.now()}`,
+      treatmentJobId: data.treatmentJobId,
+      branchId: data.branchId,
+      labName: data.labName.trim(),
+      status: "ORDERED",
+      expectedAt: data.expectedAt || null,
+      createdAt: now,
+      updatedAt: now
+    };
+    db.labOrders = [order, ...db.labOrders];
+    db.saveToStorage();
+    return { ...order };
+  }
+
+  async createLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    receivedDate: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    invoiceAmount: number;
+    reason: string;
+    createdBy: string;
+    currentUserRole?: UserRole;
+    patientTreatmentPrice?: number;
+    priceCorrectionReason?: string;
+  }): Promise<LabOrder> {
+    if (data.currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Hanya Super Admin yang dapat mencatat order lab terlambat.");
+    }
+    if (db.labOrders.some((order) => order.treatmentJobId === data.treatmentJobId)) {
+      throw new Error("Tindakan ini sudah memiliki order laboratorium.");
+    }
+    const treatment = db.treatmentJobs.find((item) => item.id === data.treatmentJobId);
+    if (!treatment) throw new Error("Tindakan untuk order laboratorium tidak ditemukan.");
+    if (
+      treatment.status !== TreatmentJobStatus.SELESAI
+      && treatment.status !== TreatmentJobStatus.DISERAHKAN
+    ) {
+      throw new Error("Koreksi order lab terlambat hanya tersedia untuk tindakan yang sudah selesai.");
+    }
+    const service = db.services.find((item) => item.id === treatment.serviceId);
+    if (!service || !isLabOrderCandidateService(service)) {
+      throw new Error("Order laboratorium hanya dapat dikaitkan ke layanan yang memerlukan lab.");
+    }
+    if (!data.labName.trim() || data.labName.trim().length > 150) {
+      throw new Error("Nama laboratorium wajib diisi (maksimal 150 karakter).");
+    }
+    if (!data.invoiceNumber.trim() || data.invoiceNumber.trim().length > 100) {
+      throw new Error("Nomor nota lab wajib diisi (maksimal 100 karakter).");
+    }
+    if (!isValidCalendarDateString(data.receivedDate) || !isValidCalendarDateString(data.invoiceDate)) {
+      throw new Error("Tanggal penerimaan hasil dan tanggal nota lab harus valid.");
+    }
+    const today = getOperationalDateString(AppClock.nowISO());
+    if (data.receivedDate > today || data.invoiceDate > today) {
+      throw new Error("Tanggal penerimaan hasil dan tanggal nota lab tidak boleh di masa depan.");
+    }
+    if (!Number.isSafeInteger(data.invoiceAmount) || data.invoiceAmount <= 0) {
+      throw new Error("Biaya nota lab harus berupa Rupiah bulat lebih besar dari nol.");
+    }
+    const reason = data.reason.trim();
+    if (reason.length < 5 || reason.length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+    if (data.patientTreatmentPrice !== undefined && (
+      !Number.isSafeInteger(data.patientTreatmentPrice)
+      || data.patientTreatmentPrice <= 0
+      || !data.priceCorrectionReason
+      || data.priceCorrectionReason.trim().length < 5
+      || data.priceCorrectionReason.trim().length > 500
+    )) {
+      throw new Error("Harga tindakan baru dan alasan koreksinya wajib valid.");
+    }
+
+    const now = AppClock.nowISO();
+    const order: LabOrder = {
+      id: `lab-order-late-${Date.now()}`,
+      treatmentJobId: treatment.id,
+      branchId: treatment.branchId,
+      labName: data.labName.trim(),
+      status: "RECEIVED",
+      receivedAt: new Date(`${data.receivedDate}T12:00:00+07:00`).toISOString(),
+      invoiceReceivedAt: now,
+      invoiceNumber: data.invoiceNumber.trim(),
+      invoiceDate: data.invoiceDate,
+      invoiceAmount: data.invoiceAmount,
+      lateCorrectionReason: reason,
+      lateCorrectionBy: data.createdBy,
+      createdAt: now,
+      updatedAt: now
+    };
+    if (data.patientTreatmentPrice !== undefined) {
+      this.correctMockInvoicePrice(order, data.patientTreatmentPrice, data.priceCorrectionReason || "");
+    }
+    db.labOrders = [order, ...db.labOrders];
+    db.saveToStorage();
+    return { ...order };
+  }
+
+  async adjustLateLabOrderInvoice(
+    labOrderId: string,
+    newTreatmentPrice: number,
+    reason: string,
+    currentUserRole?: UserRole
+  ): Promise<{
+    invoiceId: string;
+    invoiceNumber: string;
+    previousTreatmentPrice: number;
+    newTreatmentPrice: number;
+    paidAmount: number;
+    outstandingAmount: number;
+    status: InvoiceStatus;
+    idempotent: boolean;
+  }> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Hanya Super Admin yang dapat mengoreksi harga invoice dari koreksi order lab.");
+    }
+    const order = db.labOrders.find((item) => item.id === labOrderId);
+    if (!order || !order.lateCorrectionReason) {
+      throw new Error("Koreksi harga hanya tersedia untuk order lab yang dibuat melalui koreksi terlambat.");
+    }
+    return this.correctMockInvoicePrice(order, newTreatmentPrice, reason);
+  }
+
+  async updateLabOrder(
+    id: string,
+    updates: Partial<Pick<LabOrder, "labName" | "status" | "expectedAt" | "sentAt" | "receivedAt" | "invoiceReceivedAt" | "invoiceNumber" | "invoiceDate" | "invoiceAmount">>
+  ): Promise<LabOrder> {
+    const order = db.labOrders.find((item) => item.id === id);
+    if (!order) throw new Error("Order laboratorium tidak ditemukan.");
+    if (order.invoiceReceivedAt && (
+      updates.invoiceReceivedAt !== undefined
+      || updates.invoiceNumber !== undefined
+      || updates.invoiceDate !== undefined
+      || updates.invoiceAmount !== undefined
+    )) {
+      throw new Error("Nota lab yang sudah dicatat tidak dapat diubah.");
+    }
+    Object.assign(order, updates, { updatedAt: AppClock.nowISO() });
+    db.saveToStorage();
+    return { ...order };
+  }
+
+  async createLabOrderPayment(data: {
+    labOrderId: string;
+    branchId: string;
+    amount: number;
+    paidAt: string;
+    expenseAccountId: string;
+    paymentAccountId: string;
+    createdBy: string;
+  }): Promise<LabOrderPayment> {
+    const payment: LabOrderPayment = {
+      id: `lab-payment-${Date.now()}`,
+      labOrderId: data.labOrderId,
+      branchId: data.branchId,
+      amount: data.amount,
+      paidAt: data.paidAt,
+      expenseAccountId: data.expenseAccountId,
+      paymentAccountId: data.paymentAccountId,
+      status: "PENDING",
+      createdAt: AppClock.nowISO()
+    };
+    db.labOrderPayments = [payment, ...db.labOrderPayments];
+    db.saveToStorage();
+    return { ...payment };
+  }
+
+  async markLabOrderPaymentPosted(id: string, journalId: string): Promise<void> {
+    const payment = db.labOrderPayments.find((item) => item.id === id);
+    if (!payment) throw new Error("Pembayaran laboratorium tidak ditemukan.");
+    payment.status = "POSTED";
+    payment.journalId = journalId;
+    db.saveToStorage();
   }
 }
