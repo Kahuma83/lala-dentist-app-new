@@ -256,13 +256,12 @@ export const AttendanceManager: React.FC = () => {
       showError("Data absensi tidak ditemukan.");
       return;
     }
+    const isCheckoutCorrection = targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING"
+      || (isSuper && !targetAttendanceForCheckout.actualCheckOutAt);
 
     try {
       setIsSubmitting(true);
-      if (
-        targetAttendanceForCheckout?.checkOutCorrectionStatus === "PENDING"
-        || (isSuper && !targetAttendanceForCheckout?.actualCheckOutAt)
-      ) {
+      if (isCheckoutCorrection) {
         if (!isSuper) throw new Error("Hanya Super Admin yang dapat menyetujui koreksi check-out.");
         const checkOutAt = new Date(
           `${targetAttendanceForCheckout.date}T${checkOutForm.checkOutTime}:00+07:00`
@@ -293,8 +292,10 @@ export const AttendanceManager: React.FC = () => {
       }
 
       await refreshData();
-      showSuccess(targetAttendanceForCheckout?.checkOutCorrectionStatus === "PENDING"
-        ? "Koreksi check-out telah disetujui."
+      showSuccess(isCheckoutCorrection
+        ? targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING"
+          ? "Koreksi check-out telah disetujui."
+          : "Koreksi check-out berhasil disimpan."
         : "Check-out berhasil dicatat!");
       setIsCheckOutModalOpen(false);
       setTargetAttendanceForCheckout(null);
@@ -669,7 +670,31 @@ export const AttendanceManager: React.FC = () => {
                           ) : att.checkOutCorrectionStatus === "RESOLVED" ? (
                             <span className="text-[11px] text-slate-500">Pulang tercatat langsung di cabang</span>
                           ) : att.actualCheckInAt && !att.actualCheckOutAt
-                            ? <span className="text-[11px] text-amber-700">Menunggu check-out mandiri</span>
+                            ? (
+                                <>
+                                  <span className="text-[11px] text-amber-700">Menunggu check-out mandiri</span>
+                                  {isSuper && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setTargetAttendanceForCheckout(att);
+                                        setCheckOutForm({
+                                          attendanceId: att.id,
+                                          checkOutTime: att.scheduledEndAt || "17:00",
+                                          method: AttendanceMethod.WEB,
+                                          photoPath: "",
+                                          notes: "Staff lupa absen pulang; diverifikasi oleh Super Admin."
+                                        });
+                                        setIsCheckOutModalOpen(true);
+                                      }}
+                                      className="rounded-md bg-amber-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-700"
+                                      title="Catat waktu pulang aktual setelah memverifikasi dengan staff"
+                                    >
+                                      Koreksi pulang
+                                    </button>
+                                  )}
+                                </>
+                              )
                             : <span className="text-[11px] text-slate-400">Selesai</span>}
                           {isSuper && att.actualCheckOutAt && att.checkOutCorrectionStatus !== "PENDING" && (
                             <button
@@ -843,6 +868,8 @@ export const AttendanceManager: React.FC = () => {
                 <LogOut className="w-4 h-4 text-amber-600" />
                 {targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING"
                   ? "Tinjau Koreksi Check-Out"
+                  : isSuper && !targetAttendanceForCheckout.actualCheckOutAt
+                    ? "Koreksi Check-Out Super Admin"
                   : "Catat Check-Out Kehadiran"}
               </h3>
               <button
@@ -948,9 +975,11 @@ export const AttendanceManager: React.FC = () => {
                 >
                   {isSubmitting
                     ? "Menyimpan..."
-                    : targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING" || isSuper
-                    ? "Setujui Koreksi"
-                    : "Simpan Check-Out"}
+                    : targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING"
+                      ? "Setujui Koreksi"
+                      : isSuper && !targetAttendanceForCheckout.actualCheckOutAt
+                        ? "Simpan Koreksi Pulang"
+                        : "Simpan Check-Out"}
                 </button>
               </div>
             </form>
