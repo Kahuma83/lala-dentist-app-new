@@ -37,18 +37,15 @@ import {
   Sparkles,
   ChevronRight,
   PackageMinus,
-  Pencil,
-  FlaskConical
+  Pencil
 } from "lucide-react";
 import { TreatmentPicker } from "../components/TreatmentPicker";
 import { OperationalHubTabs } from "../components/common/OperationalHubTabs";
 import { getActiveDoctorsForSchedule } from "../utils/doctorScheduleUtils";
 import { getOperationalDateString } from "../utils/dateUtils";
 import { getPatientMedicalRecordNumber } from "../utils/rmUtils";
-import {
-  isActiveQueueStatus,
-  isCompletedQueueVisitWithoutTreatment
-} from "../utils/bookingQueueGuards";
+import { isActiveQueueStatus } from "../utils/bookingQueueGuards";
+import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
 import { isGipalInsertionService, isGipalPrintService } from "../utils/gipal";
 import {
   getVisitAssistantCandidates,
@@ -196,14 +193,34 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
         || (currentUser?.role === UserRole.DOCTOR_ASSISTANT
           && isBranchMatch(currentUser.assignedBranchId, treatment.branchId, branches))
       : canFinalizeTreatment(treatment));
-  const isLabCandidateTreatment = (treatment: TreatmentJob) => {
-    const service = services.find((item) => item.id === treatment.serviceId);
-    return Boolean(service && isLabOrderCandidateService(service));
+  const canAssignVisitPic = (visitTreatments: TreatmentJob[]) => {
+    if (currentUser?.role === UserRole.DOCTOR) return true;
+    const externalTreatment = visitTreatments.find((treatment) => treatment.externalDoctorId);
+    if (!externalTreatment) return false;
+    return currentUser?.role === UserRole.SUPER_ADMIN
+      || (currentUser?.role === UserRole.DOCTOR_ASSISTANT
+        && isBranchMatch(currentUser.assignedBranchId, externalTreatment.branchId, branches));
   };
-  const canMarkTreatmentWaitingForLab = (treatment: TreatmentJob) =>
-    treatment.status === TreatmentJobStatus.DALAM_PROSES
-    && canCompleteTreatment(treatment)
-    && isLabCandidateTreatment(treatment);
+  const canRequestLabOrder = (treatment: TreatmentJob) => {
+    const service = services.find((item) => item.id === treatment.serviceId);
+    return currentUser?.role === UserRole.DOCTOR
+      && treatment.status === TreatmentJobStatus.DALAM_PROSES
+      && canFinalizeTreatment(treatment)
+      && Boolean(service && isLabOrderCandidateService(service));
+  };
+  const canViewLabOrderStatus = (treatment: TreatmentJob) => {
+    const service = services.find((item) => item.id === treatment.serviceId);
+    return currentUser?.role === UserRole.DOCTOR
+      && (
+        treatment.status === TreatmentJobStatus.DALAM_PROSES
+        || treatment.status === TreatmentJobStatus.MENUNGGU_LAB
+      )
+      && canFinalizeTreatment(treatment)
+      && Boolean(service && isLabOrderCandidateService(service));
+  };
+  const hasActiveLabOrder = (treatment: TreatmentJob) => labOrders.some((order) =>
+    order.treatmentJobId === treatment.id && order.status !== "CANCELLED"
+  );
   const hasReceivedLabInvoice = (treatment: TreatmentJob) => labOrders.some((order) =>
     order.treatmentJobId === treatment.id
     && order.status === "RECEIVED"
@@ -265,6 +282,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   };
 
   const handleEditVisitAssistant = (visitId: string, visitTreatments: TreatmentJob[]) => {
+    if (!canAssignVisitPic(visitTreatments)) return;
     const { candidates } = getAssistantCandidatesForVisit(visitId, visitTreatments);
     setAssistantEdit({
       visitId,
@@ -274,7 +292,9 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   };
 
   const handleSaveVisitAssistant = async () => {
-    if (!assistantEdit || currentUser?.role !== UserRole.DOCTOR || startingTreatmentId || processingVisitId) return;
+    if (!assistantEdit || !currentUser || startingTreatmentId || processingVisitId) return;
+    const visitTreatments = treatments.filter((item) => item.visitId === assistantEdit.visitId);
+    if (!canAssignVisitPic(visitTreatments)) return;
     if (
       !assistantEdit.selectedAssistantId
       || !assistantEdit.candidates.some((candidate) => candidate.staffId === assistantEdit.selectedAssistantId)
@@ -437,6 +457,10 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       if (externalDoctorResult.error) {
         throw new Error(`Gagal memuat dokter eksternal: ${externalDoctorResult.error.message}`);
       }
+      const labOrderList = currentUser.role === UserRole.BRANCH_ADMIN
+        || currentUser.role === UserRole.DOCTOR_ASSISTANT
+        ? await repos.lab.getLabOrders(branchId)
+        : await repos.lab.getLabOrders();
       const vList = currentUser.role === UserRole.DOCTOR
         ? await visitRepo.getVisitsByIds([...new Set([
             ...queueList.map((item) => item.visitId),
@@ -449,11 +473,16 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
               )
               .map((treatment) => treatment.visitId)
           ])])
-        : await visitRepo.getVisitsByBranch(
-            branchId,
-            currentUser.role,
-            currentUser.assignedBranchId
-          );
+        : currentUser.role === UserRole.SUPER_ADMIN
+          ? await visitRepo.getVisitsByIds([...new Set([
+              ...queueList.map((item) => item.visitId),
+              ...trList.map((treatment) => treatment.visitId)
+            ])])
+          : await visitRepo.getVisitsByBranch(
+              branchId,
+              currentUser.role,
+              currentUser.assignedBranchId
+            );
       const assistantAssignments = await treatmentRepo.getAssistantAssignmentsForVisits(
         [...new Set(trList.map((item) => item.visitId))]
       );
@@ -695,7 +724,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       || (treatment.status !== TreatmentJobStatus.BELUM_DIMULAI
         && treatment.status !== TreatmentJobStatus.DIBATALKAN)
     );
-    if (processingVisitId) return;
+    const assigningUser = currentUser;
+    if (!assigningUser || processingVisitId) return;
     const pending = visitTreatments.filter((treatment) =>
       treatment.status === TreatmentJobStatus.BELUM_DIMULAI
     );
@@ -703,8 +733,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
     let assistantStaffId = visitAssistantAssignments[visitId]?.assistantStaffId
       || visitTreatments.find((treatment) => treatment.picAssistantId)?.picAssistantId
       || null;
-    const doctorCanSetVisitPic = currentUser?.role === UserRole.DOCTOR && !startedTreatment;
-    if (doctorCanSetVisitPic) {
+    const canSetPicBeforeStart = !startedTreatment && canAssignVisitPic(visitTreatments);
+    if (canSetPicBeforeStart) {
       assistantStaffId = getDefaultAssistantId(visitId, visitTreatments);
       if (!assistantStaffId) {
         const { candidates } = getAssistantCandidatesForVisit(visitId, visitTreatments);
@@ -720,30 +750,30 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       }
     }
     if (!assistantStaffId) {
-      setError("PIC wajib ditetapkan oleh Dokter sebelum tindakan dapat dimulai.");
+      setError("PIC wajib ditetapkan sebelum tindakan dapat dimulai.");
       return;
     }
-    if (!doctorCanSetVisitPic && pending.some((treatment) => !treatment.picAssistantId)) {
-      setError("PIC belum tersimpan pada semua tindakan. Minta Dokter memperbarui PIC sebelum memulai.");
+    if (!canSetPicBeforeStart && pending.some((treatment) => !treatment.picAssistantId)) {
+      setError("PIC belum tersimpan pada semua tindakan. Minta Dokter atau petugas berwenang pada tindakan eksternal memperbarui PIC sebelum memulai.");
       return;
     }
     setProcessingVisitId(visitId);
     setError(null);
     let startedCount = 0;
     try {
-      if (doctorCanSetVisitPic) {
+      if (canSetPicBeforeStart) {
         await treatmentRepo.assignAssistantToVisit(
           visitId,
           assistantStaffId,
-          currentUser.role,
-          currentUser.assignedBranchId,
-          currentUser.doctorId
+          assigningUser.role,
+          assigningUser.assignedBranchId,
+          assigningUser.doctorId
         );
         setVisitAssistantAssignments((current) => ({
           ...current,
           [visitId]: {
             assistantStaffId,
-            confirmedBy: currentUser.id
+            confirmedBy: assigningUser.id
           }
         }));
         setTreatments((current) => current.map((treatment) =>
@@ -856,11 +886,6 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       || !canCompleteTreatment(treatment)
       || submitting
     ) return;
-    if (!isLabCandidateTreatment(treatment)) {
-      setError("Tindakan ini tidak terdaftar sebagai layanan yang memerlukan laboratorium.");
-      setTreatmentAwaitingLab(null);
-      return;
-    }
     const finalPriceSnapshot = Number(waitingLabFinalPrice);
     if (waitingLabFinalPrice.trim() === ""
       || !Number.isSafeInteger(finalPriceSnapshot)
@@ -884,7 +909,24 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
     setTreatmentAwaitingLab(null);
     setError(null);
     let statusSaved = false;
+    let requestSaved = false;
     try {
+      if (!treatment.labRequestedAt && !hasActiveLabOrder(treatment)) {
+        if (!canRequestLabOrder(treatment)) {
+          throw new Error("Dokter penanggung jawab harus mengajukan permintaan order laboratorium terlebih dahulu.");
+        }
+        const requestedTreatment = await treatmentRepo.requestTreatmentLabOrder(
+          treatment.id,
+          currentUser.role,
+          currentUser.assignedBranchId,
+          currentUser.doctorId
+        );
+        requestSaved = true;
+        setTreatments((current) => current.map((item) =>
+          item.id === requestedTreatment.id ? requestedTreatment : item
+        ));
+        setSelectedTreatment(requestedTreatment);
+      }
       const waitingTreatment = await treatmentRepo.markTreatmentWaitingForLab(
         treatment.id,
         { finalPriceSnapshot, patientApprovalConfirmed: true },
@@ -910,8 +952,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
         const freshQueueItems = await repos.queue.getQueueByBranch(
           waitingTreatment.branchId,
           currentUser.role,
-          currentUser.assignedBranchId,
-          currentUser.role === UserRole.DOCTOR ? currentUser.doctorId : null
+          currentUser.assignedBranchId
         );
         const visitQueue = freshQueueItems.find((item) =>
           item.visitId === waitingTreatment.visitId
@@ -929,8 +970,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       }
 
       const message = allPlansClosed
-        ? "Sesi ditutup dan tindakan menunggu lab. Dokter dapat memanggil pasien berikutnya; tindakan dapat ditagihkan, tetapi belum dapat diselesaikan sampai nota lab dicatat."
-        : "Tindakan menunggu lab. Selesaikan tindakan lain pada kunjungan ini sebelum memanggil pasien berikutnya.";
+        ? "Sesi ditutup dan tindakan menunggu lab. Admin dapat membuat invoice dan menerima DP selama menunggu hasil."
+        : "Tindakan menunggu lab dengan harga final yang telah disetujui. Selesaikan tindakan lain pada kunjungan ini sebelum memanggil pasien berikutnya.";
       setSuccessMsg(message);
       await loadData();
       if (allPlansClosed) onVisitFinished?.(message);
@@ -938,8 +979,10 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       const message = err instanceof Error ? err.message : "Gagal menandai tindakan menunggu lab.";
       setError(statusSaved
         ? `${message} Status Menunggu Lab sudah tersimpan; periksa atau akhiri antrean kunjungan.`
-        : message);
-      if (statusSaved) await loadData();
+        : requestSaved
+          ? `Permintaan order tersimpan, tetapi status Menunggu Lab gagal diperbarui: ${message}`
+          : message);
+      if (statusSaved || requestSaved) await loadData();
     } finally {
       setSubmitting(false);
     }
@@ -951,15 +994,6 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   ): Promise<boolean> => {
     if (!canCompleteTreatment(treatment) || !canCompleteNow(treatment) || completingTreatment) return false;
     const completingLabWait = treatment.status === TreatmentJobStatus.MENUNGGU_LAB;
-    if (completingLabWait && !queueItems.some((item) =>
-      item.patientId === treatment.patientId
-      && item.branchId === treatment.branchId
-      && item.doctorId === (treatment.assignedDoctorId || treatment.doctorId)
-      && item.status === "IN_CONSULTATION"
-    )) {
-      setError("Panggil pasien kembali dan mulai konsultasi sebelum menuntaskan tindakan yang menunggu lab.");
-      return false;
-    }
     setCompletingTreatment(true);
     setError(null);
     let treatmentCompleted = false;
@@ -1049,11 +1083,30 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
             && item.branchId === completedTreatment.branchId
             && item.doctorId === (completedTreatment.assignedDoctorId || completedTreatment.doctorId)))
       );
+      let queueFinished = false;
       if (activeVisitQueue) {
         const currentVisitTreatments = activeVisitQueue.visitId === completedTreatment.visitId
           ? visitTreatments
           : await treatmentRepo.getTreatmentsByVisit(activeVisitQueue.visitId);
-        unfinishedTreatments = currentVisitTreatments.filter((item) => !closesVisitForQueue(item));
+        const unfinishedInVisit = currentVisitTreatments.filter((item) => !closesVisitForQueue(item));
+        const queueDoctorId = activeVisitQueue.doctorId
+          || completedTreatment.assignedDoctorId
+          || completedTreatment.doctorId;
+        const readyLabTreatments = treatments.filter((item) =>
+          item.id !== completedTreatment.id
+          && item.patientId === activeVisitQueue.patientId
+          && item.branchId === activeVisitQueue.branchId
+          && item.status === TreatmentJobStatus.MENUNGGU_LAB
+          && (item.assignedDoctorId || item.doctorId) === queueDoctorId
+          && canCompleteTreatment(item)
+          && hasReceivedLabInvoice(item)
+        );
+        unfinishedTreatments = [
+          ...unfinishedInVisit,
+          ...readyLabTreatments.filter((item) =>
+            !unfinishedInVisit.some((unfinished) => unfinished.id === item.id)
+          )
+        ];
         if (unfinishedTreatments.length === 0) {
           await repos.queue.finishService(
             activeVisitQueue.id,
@@ -1061,11 +1114,11 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
             currentUser?.assignedBranchId,
             currentUser?.id
           );
+          queueFinished = true;
         }
-      } else if (completingLabWait) {
-        throw new Error("Tindakan selesai, tetapi antrean aktif pasien yang kembali tidak ditemukan.");
       } else if (
-        unfinishedTreatments.length === 0
+        !completingLabWait
+        && unfinishedTreatments.length === 0
         && !queueItems.some((item) =>
           item.visitId === completedTreatment.visitId && item.status === "COMPLETED"
         )
@@ -1080,16 +1133,21 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
           ` ${inventoryItems.find((item) => item.itemCode.toUpperCase() === shortage.itemCode.toUpperCase())?.unit || ""}`.trim()
         ).join(", ")}.`
         : "";
-      const completionMessage = unfinishedTreatments.length === 0
+      const visitQueueAlreadyCompleted = queueItems.some((item) =>
+        item.visitId === completedTreatment.visitId && item.status === "COMPLETED"
+      );
+      const visitFinished = unfinishedTreatments.length === 0
+        && (queueFinished || visitQueueAlreadyCompleted);
+      const completionMessage = visitFinished
         ? `Treatment selesai dan antrean ditutup. ${accrualCount} akrual kompensasi dicatat. Tagihan dapat diproses admin.${shortageWarning}${inventoryWarning}`
-        : `Treatment selesai. ${accrualCount} akrual kompensasi dicatat. Selesaikan treatment lain pada kunjungan ini sebelum antrean ditutup.${shortageWarning}${inventoryWarning}`;
+        : `Treatment selesai. ${accrualCount} akrual kompensasi dicatat. ${unfinishedTreatments.length > 0 ? "Selesaikan tindakan lain yang siap dituntaskan sebelum antrean ditutup." : "Tagihan dapat diproses admin."}${shortageWarning}${inventoryWarning}`;
       setSuccessMsg(completionMessage);
       await loadData();
       if (accrualError) {
         const compensationError = `Treatment selesai, tetapi akrual kompensasi gagal dicatat: ${accrualError}. Admin dapat mencoba sinkronisasi ulang di menu Kompensasi Dokter.`;
         setError(compensationError);
-        if (unfinishedTreatments.length === 0) onVisitFinished?.(completionMessage, compensationError);
-      } else if (unfinishedTreatments.length === 0) {
+        if (visitFinished) onVisitFinished?.(completionMessage, compensationError);
+      } else if (visitFinished) {
         onVisitFinished?.(completionMessage);
       }
       return true;
@@ -2073,7 +2131,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                     <span className={assistantName ? "font-semibold text-teal-800" : "text-slate-500"}>
                                       {assistantName || "Tidak ada default dari jadwal"}
                                     </span>
-                                    {currentUser?.role === UserRole.DOCTOR && !visitHasStarted && (
+                                    {canAssignVisitPic(visitTreatments) && !visitHasStarted && (
                                       <button
                                         type="button"
                                         onClick={() => handleEditVisitAssistant(visitId, visitTreatments)}
@@ -2085,7 +2143,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                   </>
                                 )}
                               </div>
-                              {currentUser?.role === UserRole.DOCTOR && !visitHasStarted && (
+                              {canAssignVisitPic(visitTreatments) && !visitHasStarted && (
                                 <p className="mt-1 text-[10px] text-slate-400">
                                   PIC wajib dipilih sebelum tindakan dimulai.
                                 </p>
@@ -2147,7 +2205,16 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                     <span>Estimasi {treatment.estimatedDurationMinutes || 30} menit</span>
                                     <span>Dibuat {formatActivityDateTime(treatment.createdAt)}</span>
                                     {treatment.startedAt && <span>Mulai {formatActivityDateTime(treatment.startedAt)}</span>}
-                                    {treatment.completedAt && <span>Selesai {formatActivityDateTime(treatment.completedAt)}</span>}
+                                    {(treatment.status === TreatmentJobStatus.SELESAI
+                                      || treatment.status === TreatmentJobStatus.DISERAHKAN)
+                                      && treatment.completedAt && (
+                                      <span>Selesai {formatActivityDateTime(treatment.completedAt)}</span>
+                                    )}
+                                    {treatment.status === TreatmentJobStatus.MENUNGGU_LAB && (
+                                      <span>Menunggu lab sejak {formatActivityDateTime(
+                                        treatment.labRequestedAt || treatment.updatedAt
+                                      )}</span>
+                                    )}
                                   </div>
                                   {currentUser?.role === UserRole.DOCTOR
                                     && treatment.status === TreatmentJobStatus.DALAM_PROSES
@@ -2285,12 +2352,12 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                           className="mt-0.5 h-4 w-4 shrink-0 accent-amber-600"
                         />
                         <span>
-                          Saya mengonfirmasi harga final yang ditetapkan dokter telah dijelaskan dan disetujui pasien sebelum tindakan dilakukan.
+                          Saya mengonfirmasi harga final yang ditetapkan dokter telah dijelaskan dan disetujui pasien sebelum tindakan dilakukan. Pencatatan ini dilakukan setelah tindakan selesai.
                         </span>
                       </label>
                     )}
                     <p className="rounded-lg border border-[#eadbb9] bg-[#faf6ec] p-3 text-[#735b20]">
-                      Harga final yang disetujui pasien menjadi nilai tagihan. Untuk tindakan yang memerlukan lab, harga final harus disepakati sebelum tindakan ditandai Menunggu Lab.
+                      Harga final yang disetujui pasien akan menjadi nilai tagihan. Pemakaian stok dan penyelesaian disimpan per tindakan.
                     </p>
                     {error && (
                       <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-700">
@@ -2302,7 +2369,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                   <>
                     <p>Yakin ingin mengakhiri pemeriksaan pasien ini?</p>
                     <p className="rounded-lg border border-[#eadbb9] bg-[#faf6ec] p-3 text-[#735b20]">
-                      Konsultasi tanpa tindakan tetap dapat diakhiri. Tindakan harus selesai, dibatalkan, atau berstatus Menunggu Lab. Tindakan Menunggu Lab dapat ditagihkan, tetapi belum dapat diselesaikan sampai nota lab dicatat.
+                      Konsultasi tanpa tindakan tetap dapat diakhiri. Tindakan harus selesai, dibatalkan, atau berstatus Menunggu Lab. Tindakan Menunggu Lab belum dapat ditagihkan.
                     </p>
                   </>
                 )}
@@ -2344,7 +2411,20 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                       setConfirmingWorkflowAction(false);
                     }
                   }}
-                  disabled={confirmingWorkflowAction}
+                  disabled={confirmingWorkflowAction || Boolean(planAwaitingCompletion && (
+                    (planAwaitingCompletion.treatments.some((treatment) =>
+                      canCompleteNow(treatment)
+                      && canRecordFinalTreatmentPrice(treatment)
+                    ) && !finalPricePatientApprovalConfirmed)
+                    || planAwaitingCompletion.treatments.some((treatment) =>
+                      canCompleteNow(treatment)
+                      && canRecordFinalTreatmentPrice(treatment)
+                      && (finalTreatmentPrices[treatment.id]?.trim() === ""
+                        || !Number.isSafeInteger(Number(finalTreatmentPrices[treatment.id]))
+                        || Number(finalTreatmentPrices[treatment.id]) < 0
+                        || Number(finalTreatmentPrices[treatment.id]) > Number.MAX_SAFE_INTEGER)
+                    )
+                  ))}
                   className="rounded-lg bg-gradient-to-r from-[#9b7625] to-[#c5a059] px-4 py-2 text-xs font-bold text-white transition hover:from-[#80651f] hover:to-[#a98232] disabled:opacity-50"
                 >
                   {confirmingWorkflowAction
@@ -2368,7 +2448,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
           <div>
             <h2 className="text-sm font-bold text-slate-800">Pemeriksaan sudah selesai?</h2>
             <p className="mt-1 max-w-2xl text-[11px] leading-relaxed text-slate-600">
-              Akhiri kunjungan setelah konsultasi selesai dan semua tindakan selesai, dibatalkan, atau menunggu lab. Tindakan Menunggu Lab dapat ditagihkan, tetapi tetap terbuka sampai nota lab dicatat dan tindakan diselesaikan.
+              Akhiri kunjungan setelah konsultasi selesai dan semua tindakan selesai, dibatalkan, atau menunggu lab. Kasus yang menunggu lab tetap terbuka dan belum dapat ditagihkan.
             </p>
           </div>
           <button
@@ -2980,12 +3060,61 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                   <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/70 p-3 text-[11px] text-violet-900">
                     <div className="font-bold">Kasus menunggu hasil laboratorium</div>
                     <p>
-                      Kunjungan awal sudah dapat ditutup, tetapi tindakan klinis belum selesai. Invoice pasien dapat dibuat dari Invoice & Tagihan.
-                      Setelah lab mengirim hasil, Admin Cabang mencatat penerimaan serta nota di Kontrol Laboratorium sebelum Dokter menyelesaikan tindakan.
+                      Kunjungan awal sudah dapat ditutup. Tagihan mengikuti harga tindakan yang telah disetujui;
+                      penyelesaian klinis menunggu hasil laboratorium dan pencatatan nota oleh Admin Cabang.
                     </p>
                     {!hasReceivedLabInvoice(selectedTreatment) && (
                       <p className="text-violet-700">Penyelesaian tersedia setelah order diterima dan biaya nota lab dicatat.</p>
                     )}
+                  </div>
+                )}
+
+                {canViewLabOrderStatus(selectedTreatment) && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                    <div className="text-[11px] font-bold text-amber-950">Permintaan order laboratorium</div>
+                    {selectedTreatment.labRequestedAt ? (
+                      <p className="mt-1 text-[10px] leading-relaxed text-amber-900">
+                        {hasActiveLabOrder(selectedTreatment)
+                          ? "Order laboratorium sudah dibuat oleh Admin Cabang."
+                          : `Permintaan dikirim ${formatActivityDateTime(selectedTreatment.labRequestedAt)} dan menunggu Admin Cabang membuat order setelah tindakan berstatus Menunggu Lab.`}
+                      </p>
+                    ) : hasActiveLabOrder(selectedTreatment) ? (
+                      <p className="mt-1 text-[10px] leading-relaxed text-amber-900">
+                        Order laboratorium sudah tersedia untuk tindakan ini.
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[10px] leading-relaxed text-amber-900">
+                        Tandai tindakan Menunggu Lab untuk mengirim permintaan ke Admin Cabang.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {(
+                  canRequestLabOrder(selectedTreatment)
+                  || (
+                    Boolean(selectedTreatment.externalDoctorId)
+                    && (currentUser?.role === UserRole.DOCTOR_ASSISTANT || currentUser?.role === UserRole.SUPER_ADMIN)
+                  )
+                ) && canCompleteTreatment(selectedTreatment) && (
+                  <div className="rounded-xl border border-violet-200 bg-violet-50/70 p-3">
+                    <div className="text-[11px] font-bold text-violet-900">Tindakan dikirim ke laboratorium?</div>
+                    <p className="mt-1 text-[10px] leading-relaxed text-violet-800">
+                      Tandai Menunggu Lab untuk mengirim permintaan order ke Admin Cabang dan menutup sesi setelah tindakan lain pada kunjungan selesai.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setWaitingLabFinalPrice(String(selectedTreatment.priceSnapshot ?? ""));
+                        setWaitingLabPatientApprovalConfirmed(false);
+                        setTreatmentAwaitingLab(selectedTreatment);
+                      }}
+                      disabled={submitting || processingVisitId === selectedTreatment.visitId}
+                      className="mt-2 rounded-lg border border-violet-300 bg-white px-3 py-2 text-[11px] font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
+                    >
+                      Tandai Menunggu Lab
+                    </button>
                   </div>
                 )}
 
@@ -3273,9 +3402,9 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                       ? "Menyelesaikan..."
                       : selectedTreatment.status === TreatmentJobStatus.MENUNGGU_LAB
                         ? "Selesaikan Setelah Lab Kembali"
-                        : canRecordFinalTreatmentPrice(selectedTreatment)
-                          ? "Selesaikan & Catat Harga Final"
-                          : "Selesaikan Tindakan"}
+                      : canRecordFinalTreatmentPrice(selectedTreatment)
+                        ? "Selesaikan & Catat Harga Final"
+                        : "Selesaikan & Kurangi Stok"}
                   </button>
                 )}
                 {canReviseTreatment(selectedTreatment) && (
@@ -3352,7 +3481,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                 <span>Saya mengonfirmasi harga final telah dijelaskan dan disetujui pasien sebelum tindakan dilanjutkan ke laboratorium.</span>
               </label>
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
-                Setelah ditandai, tindakan akan muncul di Kontrol Laboratorium agar Admin Cabang dapat membuat order. Status tindakan tetap Menunggu Lab sampai nota laboratorium dicatat.
+                Permintaan order akan dikirim ke Admin Cabang setelah harga final disepakati. Status tindakan tetap Menunggu Lab sampai nota laboratorium dicatat.
               </p>
               {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-700">{error}</div>}
             </div>

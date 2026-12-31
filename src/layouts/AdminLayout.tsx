@@ -47,6 +47,7 @@ import {
   Plus,
   Pill,
   Clock3,
+  FlaskConical,
   type LucideIcon
 } from "lucide-react";
 
@@ -155,7 +156,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       items: [
         { name: "Invoice & Tagihan", path: "/super-admin/invoices", icon: Receipt },
         { name: "Riwayat Pembayaran & Kwitansi", path: "/super-admin/payments", icon: CreditCard },
-        { name: "Pengeluaran", path: "/super-admin/expenses", icon: ArrowDownRight }
+        { name: "Pengeluaran", path: "/super-admin/expenses", icon: ArrowDownRight },
+        { name: "Kontrol Laboratorium", path: "/super-admin/lab", icon: FlaskConical }
       ]
     },
     {
@@ -209,7 +211,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
     {
       title: "LAPORAN & ANALISA",
       items: [
+        { name: "Rekapan Super Admin", path: "/super-admin/recaps", icon: ClipboardList },
         { name: "Laporan Keuangan", path: "/super-admin/accounting", icon: BookOpen },
+        { name: "Inbox Cek Selisih", path: "/super-admin/finance-review-requests", icon: FileText },
         { name: "Analisa Kunjungan", path: "/super-admin/analytics", icon: BarChart3 }
       ]
     },
@@ -252,7 +256,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
       items: [
         { name: "Invoice & Tagihan", path: "/branch-admin/invoices", icon: Receipt },
         { name: "Riwayat Pembayaran & Kwitansi", path: "/branch-admin/payments", icon: CreditCard },
-        { name: "Pengeluaran", path: "/branch-admin/expenses", icon: ArrowDownRight }
+        { name: "Pengeluaran", path: "/branch-admin/expenses", icon: ArrowDownRight },
+        { name: "Kontrol Laboratorium", path: "/branch-admin/lab", icon: FlaskConical }
       ]
     },
     {
@@ -282,8 +287,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
     {
       title: "LAPORAN",
       items: [
-        { name: "Laporan Keuangan", path: "/branch-admin/accounting", icon: BookOpen },
-        { name: "Insentif Saya", path: "/branch-admin/incentives", icon: DollarSign }
+        { name: "Insentif Saya", path: "/branch-admin/incentives", icon: DollarSign },
+        { name: "Ajukan Cek Selisih", path: "/branch-admin/finance-review-requests", icon: FileText }
       ]
     },
     {

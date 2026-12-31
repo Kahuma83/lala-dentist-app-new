@@ -177,9 +177,11 @@ describe("Financial Reporting & General Ledger UX Patch Tests", () => {
     );
 
     const sumRevenues = report.revenues.reduce((s, r) => s + r.amount, 0);
+    const sumDailyRevenues = report.dailyRevenues.reduce((s, day) => s + day.amount, 0);
     const sumExpenses = report.expenses.reduce((s, e) => s + e.amount, 0);
 
     expect(report.totalRevenue).toBe(sumRevenues);
+    expect(sumDailyRevenues).toBe(report.totalRevenue);
     expect(report.totalExpense).toBe(sumExpenses);
     expect(report.netIncome).toBe(sumRevenues - sumExpenses);
   });

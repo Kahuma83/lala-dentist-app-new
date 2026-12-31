@@ -141,6 +141,9 @@ import {
   RecurringExpenseType,
   NormalBalance,
   GeneralLedgerEntry,
+  BranchFinanceReviewRequest,
+  BranchFinanceReviewRequestStatus,
+  CreateBranchFinanceReviewRequestInput,
   BalanceSheetReport,
   IncomeStatementReport,
   TrialBalanceReport
@@ -177,9 +180,10 @@ const attendanceSelectColumns = [
   "check_in_longitude", "check_in_accuracy_meters", "check_out_latitude",
   "check_out_longitude", "check_out_accuracy_meters", "check_in_method",
   "check_out_method", "check_out_correction_status", "check_out_correction_requested_at",
-  "check_out_correction_requested_by",
+  "check_out_correction_requested_by", "check_out_correction_requested_check_out_at",
   "check_out_correction_approved_at", "check_out_correction_approved_by",
-  "check_out_correction_reason", "notes", "created_by", "updated_by", "created_at", "updated_at"
+  "check_out_correction_reason", "check_out_correction_previous_at",
+  "notes", "created_by", "updated_by", "created_at", "updated_at"
 ].join(", ");
 const legacyAttendanceSelectColumns = [
   "id", "staff_id", "branch_id", "date", "attendance_status",
@@ -227,9 +231,11 @@ function mapAttendanceFromDb(row: any): Attendance {
     checkOutCorrectionStatus: row.check_out_correction_status,
     checkOutCorrectionRequestedAt: row.check_out_correction_requested_at,
     checkOutCorrectionRequestedBy: row.check_out_correction_requested_by,
+    checkOutCorrectionRequestedCheckOutAt: row.check_out_correction_requested_check_out_at,
     checkOutCorrectionApprovedAt: row.check_out_correction_approved_at,
     checkOutCorrectionApprovedBy: row.check_out_correction_approved_by,
     checkOutCorrectionReason: row.check_out_correction_reason,
+    checkOutCorrectionPreviousAt: row.check_out_correction_previous_at,
     notes: row.notes,
     createdBy: row.created_by,
     updatedBy: row.updated_by,
@@ -4760,6 +4766,8 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
       cancelledAt: row.cancelled_at ?? undefined,
       cancelledBy: row.cancelled_by ?? undefined,
       cancellationReason: row.cancellation_reason ?? undefined,
+      labRequestedAt: row.lab_requested_at ?? null,
+      labRequestedBy: row.lab_requested_by ?? null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
@@ -4798,16 +4806,72 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
 
   async listTreatments(currentUserRole?: UserRole, userBranchId?: string | null, currentUserId?: string | null): Promise<TreatmentJob[]> {
     ensureSupabaseConnected();
-    let q = supabase.from("treatment_jobs").select("*").order("created_at", { ascending: false });
-    if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId && isValidUUID(userBranchId)) {
-      q = q.eq("branch_id", userBranchId);
+    const pageSize = 1000;
+    const rows: TreatmentJob[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let q = supabase
+        .from("treatment_jobs")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true });
+      if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId && isValidUUID(userBranchId)) {
+        q = q.eq("branch_id", userBranchId);
+      }
+      if (currentUserRole === UserRole.DOCTOR && currentUserId && isValidUUID(currentUserId)) {
+        q = q.or(`doctor_id.eq.${currentUserId},assigned_doctor_id.eq.${currentUserId}`);
+      }
+      const { data, error } = await q.range(offset, offset + pageSize - 1);
+      if (error) return handleSupabaseReadError("treatment_jobs", error, []);
+      const page = (data || []).map(this.mapTreatmentFromDb);
+      rows.push(...page);
+      if (page.length < pageSize) break;
     }
-    if (currentUserRole === UserRole.DOCTOR && currentUserId && isValidUUID(currentUserId)) {
-      q = q.or(`doctor_id.eq.${currentUserId},assigned_doctor_id.eq.${currentUserId}`);
+    return rows;
+  }
+
+  async listTreatmentsWithPaidInvoicesInPeriod(
+    startInclusive: string,
+    endExclusive: string
+  ): Promise<TreatmentJob[]> {
+    ensureSupabaseConnected();
+    const pageSize = 1000;
+    const treatmentIds = new Set<string>();
+
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("invoice_items")
+        .select("treatment_job_id, invoice:invoices!inner(id)")
+        .not("treatment_job_id", "is", null)
+        .eq("invoice.status", InvoiceStatus.PAID)
+        .gte("invoice.updated_at", startInclusive)
+        .lt("invoice.updated_at", endExclusive)
+        .order("id")
+        .range(offset, offset + pageSize - 1);
+      if (error) {
+        throw new Error(`Gagal memuat tindakan dengan invoice lunas pada periode terpilih: ${error.message}`);
+      }
+
+      (data || []).forEach((row: any) => {
+        if (typeof row.treatment_job_id === "string") treatmentIds.add(row.treatment_job_id);
+      });
+      if (!data || data.length < pageSize) break;
     }
-    const { data, error } = await q;
-    if (error) return handleSupabaseReadError("treatment_jobs", error, []);
-    return (data || []).map(this.mapTreatmentFromDb);
+
+    const ids = [...treatmentIds];
+    const treatments: TreatmentJob[] = [];
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      const { data, error } = await supabase
+        .from("treatment_jobs")
+        .select("*")
+        .in("id", ids.slice(offset, offset + 500))
+        .in("status", [TreatmentJobStatus.SELESAI, TreatmentJobStatus.DISERAHKAN])
+        .order("created_at", { ascending: false });
+      if (error) {
+        throw new Error(`Gagal memuat tindakan selesai pada periode terpilih: ${error.message}`);
+      }
+      treatments.push(...(data || []).map(this.mapTreatmentFromDb));
+    }
+    return treatments;
   }
 
   async getTreatmentById(id: string, currentUserRole?: UserRole, userBranchId?: string | null, currentUserId?: string | null): Promise<TreatmentJob | null> {
@@ -4833,12 +4897,21 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
     ensureSupabaseConnected();
     const validVisitIds = [...new Set(visitIds.filter(isValidUUID))];
     if (!validVisitIds.length) return {};
-    const { data, error } = await supabase
-      .from("treatment_visit_assistant_assignments")
-      .select("visit_id, assistant_staff_id, confirmed_by")
-      .in("visit_id", validVisitIds);
-    if (error) throw new Error(`Gagal memuat PIC tindakan kunjungan: ${error.message}`);
-    return Object.fromEntries((data || []).map((row) => [row.visit_id, {
+    const pageSize = 100;
+    const batches: string[][] = [];
+    for (let offset = 0; offset < validVisitIds.length; offset += pageSize) {
+      batches.push(validVisitIds.slice(offset, offset + pageSize));
+    }
+
+    const assignments = (await Promise.all(batches.map(async (batch) => {
+      const { data, error } = await supabase
+        .from("treatment_visit_assistant_assignments")
+        .select("visit_id, assistant_staff_id, confirmed_by")
+        .in("visit_id", batch);
+      if (error) throw new Error(`Gagal memuat PIC tindakan kunjungan: ${error.message}`);
+      return data || [];
+    }))).flat();
+    return Object.fromEntries(assignments.map((row) => [row.visit_id, {
       assistantStaffId: row.assistant_staff_id,
       confirmedBy: row.confirmed_by
     }]));
@@ -4852,8 +4925,12 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
     _currentUserId?: string | null
   ): Promise<void> {
     ensureSupabaseConnected();
-    if (currentUserRole !== UserRole.DOCTOR) {
-      throw new Error("Hanya dokter yang dapat menetapkan PIC untuk kunjungan.");
+    if (
+      currentUserRole !== UserRole.DOCTOR
+      && currentUserRole !== UserRole.DOCTOR_ASSISTANT
+      && currentUserRole !== UserRole.SUPER_ADMIN
+    ) {
+      throw new Error("Role tidak memiliki izin menetapkan PIC kunjungan.");
     }
     if (!isValidUUID(visitId) || !isValidUUID(assistantStaffId)) {
       throw new Error("Data kunjungan atau PIC tidak valid.");
@@ -5105,6 +5182,22 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
     return this.mapTreatmentFromDb(data);
   }
 
+  async requestTreatmentLabOrder(
+    id: string,
+    _currentUserRole?: UserRole,
+    _userBranchId?: string | null,
+    _currentUserId?: string | null
+  ): Promise<TreatmentJob> {
+    ensureSupabaseConnected();
+    const { data, error } = await supabase.rpc("request_treatment_lab_order_secure", {
+      p_treatment_id: id
+    });
+    if (error) throw new Error(`Gagal meminta order laboratorium: ${error.message}`);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error("Gagal meminta order laboratorium: data tindakan tidak ditemukan");
+    return this.mapTreatmentFromDb(row);
+  }
+
   async markTreatmentWaitingForLab(
     id: string,
     finalPriceData: { finalPriceSnapshot: number; patientApprovalConfirmed: boolean },
@@ -5166,12 +5259,11 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
     completionData?: { finalPriceSnapshot: number; patientApprovalConfirmed: boolean }
   ): Promise<TreatmentJob> {
     ensureSupabaseConnected();
-    let externalDoctorId: string | null = null;
     if (currentUserRole || completionData) {
-      if (currentUserRole !== UserRole.DOCTOR_ASSISTANT && currentUserRole !== UserRole.SUPER_ADMIN) {
-        if (currentUserRole !== UserRole.DOCTOR && !completionData) {
-          throw new Error("Hanya Dokter atau petugas berwenang pada tindakan dokter eksternal yang dapat menyelesaikan tindakan.");
-        }
+      if (currentUserRole && currentUserRole !== UserRole.DOCTOR
+        && currentUserRole !== UserRole.DOCTOR_ASSISTANT
+        && currentUserRole !== UserRole.SUPER_ADMIN) {
+        throw new Error("Hanya Dokter atau petugas berwenang pada tindakan dokter eksternal yang dapat menyelesaikan tindakan.");
       }
       const { data: treatment, error: treatmentError } = await supabase
         .from("treatment_jobs")
@@ -5181,7 +5273,6 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
       if (treatmentError || !treatment) {
         throw new Error(`Gagal memeriksa penugasan dokter tindakan: ${treatmentError?.message || id}`);
       }
-      externalDoctorId = treatment.external_doctor_id || null;
       if (
         currentUserRole === UserRole.DOCTOR
         && treatment.status === TreatmentJobStatus.DALAM_PROSES
@@ -5189,7 +5280,10 @@ export class SupabaseTreatmentRepository implements TreatmentRepository {
       ) {
         throw new Error("Cetak GIPAL wajib menunggu hasil laboratorium sebelum dapat diselesaikan.");
       }
-      if (currentUserRole && currentUserRole !== UserRole.DOCTOR && !externalDoctorId) {
+      if (completionData && treatment.status === TreatmentJobStatus.MENUNGGU_LAB) {
+        throw new Error("Harga final sudah disepakati sebelum Menunggu Lab dan tidak dapat diubah saat penyelesaian.");
+      }
+      if (currentUserRole && currentUserRole !== UserRole.DOCTOR && !treatment.external_doctor_id) {
         throw new Error("Hanya Dokter yang dapat menyelesaikan tindakan medis biasa.");
       }
     }
@@ -5493,13 +5587,24 @@ export class SupabaseInvoiceRepository implements InvoiceRepository {
         : fixtures;
     }
     ensureSupabaseConnected();
-    let q = supabase.from("invoices").select("*").order("created_at", { ascending: false });
-    if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId) {
-      q = q.eq("branch_id", userBranchId);
+    const pageSize = 1000;
+    const invoices: Invoice[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let q = supabase
+        .from("invoices")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true });
+      if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId) {
+        q = q.eq("branch_id", userBranchId);
+      }
+      const { data, error } = await q.range(offset, offset + pageSize - 1);
+      if (error) return handleSupabaseReadError("invoices", error, []);
+      const page = (data || []).map((row: any) => this.mapInvoiceFromDb(row));
+      invoices.push(...page);
+      if (page.length < pageSize) break;
     }
-    const { data, error } = await q;
-    if (error) return handleSupabaseReadError("invoices", error, []);
-    return (data || []).map((row: any) => this.mapInvoiceFromDb(row));
+    return invoices;
   }
 
   async getPaidInvoicesUpdatedBetween(
@@ -6281,6 +6386,11 @@ export class SupabasePaymentRepository implements PaymentRepository {
       reversalReason: row.reversal_reason ?? undefined,
       reversedAt: row.reversed_at ?? undefined,
       reversedBy: row.reversed_by ?? undefined,
+      previousPaymentMethod: row.method_corrected_from as PaymentMethod | undefined,
+      previousReferenceNumber: row.previous_reference_number ?? undefined,
+      methodCorrectionReason: row.method_correction_reason ?? undefined,
+      methodCorrectedAt: row.method_corrected_at ?? undefined,
+      methodCorrectedBy: row.method_corrected_by ?? undefined,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
@@ -6294,13 +6404,24 @@ export class SupabasePaymentRepository implements PaymentRepository {
         : fixtures;
     }
     ensureSupabaseConnected();
-    let q = supabase.from("payment_transactions").select("*").order("payment_date", { ascending: false });
-    if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId) {
-      q = q.eq("branch_id", userBranchId);
+    const pageSize = 1000;
+    const payments: PaymentTransaction[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      let q = supabase
+        .from("payment_transactions")
+        .select("*")
+        .order("payment_date", { ascending: false })
+        .order("id", { ascending: true });
+      if ((currentUserRole === UserRole.BRANCH_ADMIN || currentUserRole === UserRole.DOCTOR_ASSISTANT) && userBranchId) {
+        q = q.eq("branch_id", userBranchId);
+      }
+      const { data, error } = await q.range(offset, offset + pageSize - 1);
+      if (error) return handleSupabaseReadError("payment_transactions", error, []);
+      const page = (data || []).map((row: any) => this.mapPaymentFromDb(row));
+      payments.push(...page);
+      if (page.length < pageSize) break;
     }
-    const { data, error } = await q;
-    if (error) return handleSupabaseReadError("payment_transactions", error, []);
-    return (data || []).map((row: any) => this.mapPaymentFromDb(row));
+    return payments;
   }
 
   async getPaymentsByInvoice(invoiceId: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<PaymentTransaction[]> {
@@ -6479,7 +6600,6 @@ export class SupabasePaymentRepository implements PaymentRepository {
     currentUserRole?: UserRole,
     _userBranchId?: string | null
   ): Promise<PaymentTransaction> {
-    ensureSupabaseConnected();
     if (currentUserRole && currentUserRole !== UserRole.SUPER_ADMIN && currentUserRole !== UserRole.BRANCH_ADMIN) {
       throw new Error("Akses ditolak: Hanya Admin yang dapat membatalkan pembayaran");
     }
@@ -6493,10 +6613,15 @@ export class SupabasePaymentRepository implements PaymentRepository {
       if (!isValidUUID(id)) {
         throw new Error("Pembayaran tidak dapat dibatalkan: ID transaksi tidak valid.");
       }
-      const { data, error } = await supabase.rpc("reverse_invoice_payment_atomic", {
+      const { data, error } = await supabase.rpc("reverse_invoice_payment_with_correction_atomic", {
         p_payment_id: id,
         p_reason: cleanReason
       });
+      if (error?.code === "PGRST202") {
+        throw new Error(
+          "Alur pembatalan pembayaran belum diperbarui di server. Terapkan migration 20270317000000_correct_invoice_payment_method.sql, lalu muat ulang halaman."
+        );
+      }
       if (error) throw new Error(`Gagal membatalkan pembayaran: ${error.message}`);
       const paymentRow = Array.isArray(data) ? data[0] : data;
       if (!paymentRow?.id) {
@@ -6544,6 +6669,99 @@ export class SupabasePaymentRepository implements PaymentRepository {
     this.saveFallbackPayments(payments);
     this.saveFallbackInvoices(invoices);
     return { ...payment };
+  }
+
+  async correctPaymentMethod(
+    id: string,
+    paymentMethod: PaymentMethod,
+    referenceNumber: string | undefined,
+    reason: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<PaymentTransaction> {
+    if (
+      currentUserRole &&
+      currentUserRole !== UserRole.SUPER_ADMIN &&
+      currentUserRole !== UserRole.BRANCH_ADMIN
+    ) {
+      throw new Error("Akses ditolak: Hanya Admin yang dapat mengoreksi metode pembayaran.");
+    }
+
+    const cleanReason = reason.trim();
+    const cleanReference = referenceNumber?.trim() || undefined;
+    if (cleanReason.length < 5 || cleanReason.length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+    if (cleanReference && cleanReference.length > 100) {
+      throw new Error("Nomor referensi maksimal 100 karakter.");
+    }
+
+    if (!useRepositoryTestFallbacks()) {
+      ensureSupabaseConnected();
+      if (!isValidUUID(id)) {
+        throw new Error("Pembayaran tidak dapat dikoreksi: ID transaksi tidak valid.");
+      }
+      const { data, error } = await supabase.rpc("correct_invoice_payment_method_atomic", {
+        p_payment_id: id,
+        p_new_payment_method: paymentMethod,
+        p_new_reference_number: cleanReference || null,
+        p_reason: cleanReason
+      });
+      if (error) {
+        if (error.code === "PGRST202") {
+          throw new Error(
+            "Fitur koreksi metode pembayaran belum tersedia di server. Terapkan migration 20270317000000_correct_invoice_payment_method.sql, lalu muat ulang halaman."
+          );
+        }
+        throw new Error(`Gagal mengoreksi metode pembayaran: ${error.message}`);
+      }
+      const paymentRow = Array.isArray(data) ? data[0] : data;
+      if (!paymentRow?.id) {
+        throw new Error("Supabase tidak mengembalikan pembayaran yang telah dikoreksi.");
+      }
+      return this.mapPaymentFromDb(paymentRow);
+    }
+
+    const payments = this.getFallbackPayments();
+    const payment = payments.find((item) => item.id === id);
+    if (!payment) throw new Error("Transaksi pembayaran tidak ditemukan.");
+    if (payment.status !== "SUCCESS") {
+      throw new Error("Hanya pembayaran berstatus SUCCESS yang dapat dikoreksi.");
+    }
+    if (payment.previousPaymentMethod) {
+      if (
+        payment.paymentMethod === paymentMethod &&
+        payment.referenceNumber === cleanReference &&
+        payment.methodCorrectionReason === cleanReason
+      ) {
+        return { ...payment };
+      }
+      throw new Error("Metode pembayaran transaksi ini sudah pernah dikoreksi.");
+    }
+    if (payment.paymentMethod === paymentMethod) {
+      throw new Error("Metode pembayaran baru sama dengan metode saat ini.");
+    }
+
+    const invoice = this.getFallbackInvoices().find((item) => item.id === payment.invoiceId);
+    if (!invoice) throw new Error("Invoice pembayaran tidak ditemukan.");
+    if (currentUserRole === UserRole.BRANCH_ADMIN && userBranchId && invoice.branchId !== userBranchId) {
+      throw new Error("Branch Admin tidak dapat mengoreksi pembayaran cabang lain.");
+    }
+
+    const now = AppClock.nowISO();
+    const corrected: PaymentTransaction = {
+      ...payment,
+      paymentMethod,
+      referenceNumber: cleanReference,
+      previousPaymentMethod: payment.paymentMethod,
+      previousReferenceNumber: payment.referenceNumber,
+      methodCorrectionReason: cleanReason,
+      methodCorrectedAt: now,
+      methodCorrectedBy: "local-admin",
+      updatedAt: now
+    };
+    this.saveFallbackPayments(payments.map((item) => item.id === id ? corrected : item));
+    return { ...corrected };
   }
 }
 
@@ -8389,18 +8607,6 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     return (data || []).map((row: any) => this.mapCompensationAccrualFromDb(row));
   }
 
-  async getCompensationAccrualsForSource(sourceId: string): Promise<CompensationAccrual[]> {
-    ensureSupabaseConnected();
-    if (!isValidUUID(sourceId)) throw new Error("ID sumber akrual kompensasi tidak valid.");
-    const { data, error } = await supabase
-      .from("compensation_accruals")
-      .select("*")
-      .eq("source_id", sourceId)
-      .order("accrued_at", { ascending: false });
-    if (error) throw new Error(`Gagal memeriksa akrual untuk tindakan: ${error.message}`);
-    return (data || []).map((row: any) => this.mapCompensationAccrualFromDb(row));
-  }
-
   async correctAccrualDate(
     id: string,
     accruedDate: string,
@@ -8484,6 +8690,20 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     if (serviceName && serviceName.length > 120) {
       throw new Error("Nama tindakan maksimal 120 karakter.");
     }
+    if (serviceName) {
+      const { data: consultationServices, error: consultationServicesError } = await supabase
+        .from("master_services")
+        .select("name")
+        .eq("code", "CONSULTATION");
+      if (consultationServicesError) {
+        throw new Error(`Gagal memeriksa layanan konsultasi untuk tarif referral: ${consultationServicesError.message}`);
+      }
+      if ((consultationServices || []).some((service: any) =>
+        normalizeReferralServiceName(service.name) === normalizeReferralServiceName(serviceName)
+      )) {
+        throw new Error("Konsultasi tidak dapat diatur sebagai tindakan insentif referral.");
+      }
+    }
     const existingRates = await this.getReferralIncentiveRates();
     const sourceRate = (data.id && existingRates.find((rate) => rate.id === data.id)) ||
       existingRates.find((rate) =>
@@ -8547,6 +8767,17 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     }
     if (!isValidUUID(data.serviceId)) {
       throw new Error("Layanan tindakan untuk insentif asisten tidak valid.");
+    }
+    const { data: service, error: serviceError } = await supabase
+      .from("master_services")
+      .select("code")
+      .eq("id", data.serviceId)
+      .single();
+    if (serviceError || !service) {
+      throw new Error(`Gagal memeriksa layanan untuk insentif asisten: ${serviceError?.message || "layanan tidak ditemukan"}`);
+    }
+    if (service.code === "CONSULTATION") {
+      throw new Error("Konsultasi tidak dapat diatur sebagai tindakan insentif asisten.");
     }
     if (!Number.isSafeInteger(data.amount) || data.amount <= 0) {
       throw new Error("Nominal insentif tindakan asisten harus berupa Rupiah bulat lebih besar dari nol.");
@@ -8705,7 +8936,7 @@ export class SupabaseCompensationRepository implements CompensationRepository {
     const baseAmount = allocations.get(linkedItems[0].id) || 0;
     const { data: service, error: serviceError } = await supabase
       .from("master_services")
-      .select("requires_lab")
+      .select("code, requires_lab")
       .eq("id", job.service_id)
       .single();
     if (serviceError || !service) {
@@ -8758,6 +8989,7 @@ export class SupabaseCompensationRepository implements CompensationRepository {
         && rule.ruleTypeSnapshot !== "BASE_SALARY"
         && rule.ruleTypeSnapshot !== "DOCTOR_SITTING_FEE"
         && rule.ruleTypeSnapshot !== "TAX_PERCENTAGE"
+        && !(service.code === "CONSULTATION" && rule.staffId === job.pic_assistant_id)
         && (!rule.serviceId || rule.serviceId === job.service_id)
         && (!rule.branchId || rule.branchId === job.branch_id)
         && (!rule.effectiveStartDate || rule.effectiveStartDate <= treatmentDate)
@@ -10280,7 +10512,6 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       generatedAt: AppClock.nowISO()
     };
   }
-
   async listBranchFinanceReviewRequests(
     currentUserRole?: UserRole,
     userBranchId?: string | null
@@ -10291,16 +10522,15 @@ export class SupabaseAccountingRepository implements AccountingRepository {
     if (currentUserRole === UserRole.BRANCH_ADMIN && !userBranchId) {
       throw new Error("Cabang admin tidak memiliki cabang yang ditetapkan.");
     }
-
     ensureSupabaseConnected();
-    let query = supabase
+    let request = supabase
       .from("branch_finance_review_requests")
       .select("*")
       .order("created_at", { ascending: false });
     if (currentUserRole === UserRole.BRANCH_ADMIN) {
-      query = query.eq("branch_id", userBranchId);
+      request = request.eq("branch_id", userBranchId);
     }
-    const { data, error } = await query;
+    const { data, error } = await request;
     if (error) throw new Error(`Gagal memuat permintaan pengecekan selisih: ${error.message}`);
     return (data || []).map((row: any) => ({
       id: row.id,
@@ -10319,7 +10549,6 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       reviewedAt: row.reviewed_at
     }));
   }
-
   async createBranchFinanceReviewRequest(
     input: CreateBranchFinanceReviewRequestInput,
     submittedByName: string,
@@ -10336,7 +10565,6 @@ export class SupabaseAccountingRepository implements AccountingRepository {
     if (input.differenceAmount !== undefined && (!Number.isFinite(input.differenceAmount) || input.differenceAmount < 0)) {
       throw new Error("Nominal selisih tidak valid.");
     }
-
     ensureSupabaseConnected();
     const { data, error } = await supabase
       .from("branch_finance_review_requests")
@@ -10369,7 +10597,6 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       reviewedAt: data.reviewed_at
     };
   }
-
   async updateBranchFinanceReviewRequest(
     id: string,
     status: Exclude<BranchFinanceReviewRequestStatus, "PENDING">,
@@ -10380,17 +10607,17 @@ export class SupabaseAccountingRepository implements AccountingRepository {
     if (currentUserRole !== UserRole.SUPER_ADMIN) {
       throw new Error("Akses ditolak: Hanya Super Admin yang dapat menindaklanjuti permintaan.");
     }
-    if (ownerResponse.trim().length > 2000) {
+    const trimmedResponse = ownerResponse.trim();
+    if (trimmedResponse.length > 2000) {
       throw new Error("Tanggapan maksimal 2000 karakter.");
     }
-
     ensureSupabaseConnected();
     const now = AppClock.nowISO();
     const { data, error } = await supabase
       .from("branch_finance_review_requests")
       .update({
         status,
-        owner_response: ownerResponse.trim() || null,
+        owner_response: trimmedResponse || null,
         reviewed_by_name: reviewedByName.trim() || "Super Admin",
         reviewed_at: now,
         updated_at: now
@@ -10417,7 +10644,6 @@ export class SupabaseAccountingRepository implements AccountingRepository {
       reviewedAt: data.reviewed_at
     };
   }
-
   async getTrialBalanceReport(): Promise<TrialBalanceReport> {
     return { items: [], totalDebit: 0, totalCredit: 0, isBalanced: true, generatedAt: AppClock.nowISO() };
   }
@@ -10821,6 +11047,67 @@ export class SupabaseAttendanceRepository implements AttendanceRepository {
     if (error) throw new Error(`Gagal menyetujui koreksi check-out: ${error.message}`);
     const row = Array.isArray(data) ? data[0] : data;
     if (!row) throw new Error("Supabase tidak mengembalikan koreksi check-out yang disetujui.");
+    return mapAttendanceFromDb(row);
+  }
+  async requestCheckOutCorrection(
+    input: { attendanceId: string; checkOutAt: string; reason: string },
+    _currentUserRole?: UserRole,
+    _currentStaffId?: string | null
+  ): Promise<Attendance> {
+    ensureSupabaseConnected();
+    const reason = input.reason.trim();
+    if (!input.attendanceId || !input.checkOutAt) {
+      throw new Error("Catatan absensi dan waktu pulang yang valid wajib disertakan.");
+    }
+    if (reason.length < 5 || reason.length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+    const { data, error } = await supabase.rpc("request_staff_attendance_checkout_correction", {
+      p_attendance_id: input.attendanceId,
+      p_requested_check_out_at: input.checkOutAt,
+      p_reason: reason
+    });
+    if (error) {
+      if (error.code === "PGRST202") {
+        throw new Error(
+          "Permintaan koreksi check-out belum tersedia di server. Terapkan migration koreksi check-out, lalu muat ulang halaman."
+        );
+      }
+      throw new Error(`Gagal mengajukan koreksi check-out: ${error.message}`);
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error("Supabase tidak mengembalikan permintaan koreksi check-out.");
+    return mapAttendanceFromDb(row);
+  }
+  async correctScheduledEndTime(input: {
+    attendanceId: string;
+    scheduledEndAt: string;
+    reason: string;
+  }): Promise<Attendance> {
+    ensureSupabaseConnected();
+    const scheduledEndAt = input.scheduledEndAt.trim();
+    const reason = input.reason.trim();
+    if (!input.attendanceId || !/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduledEndAt)) {
+      throw new Error("Catatan absensi dan jam jadwal format HH:mm yang valid wajib disertakan.");
+    }
+    if (reason.length < 5 || reason.length > 500) {
+      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
+    }
+    const { data, error } = await supabase.rpc("correct_staff_attendance_scheduled_end", {
+      p_attendance_id: input.attendanceId,
+      p_scheduled_end_at: scheduledEndAt,
+      p_reason: reason
+    });
+    if (error) {
+      if (error.code === "PGRST202") {
+        throw new Error(
+          "Koreksi snapshot jadwal belum tersedia di server. Terapkan migration koreksi jadwal absensi, lalu muat ulang halaman."
+        );
+      }
+      throw new Error(`Gagal mengoreksi snapshot jadwal absensi: ${error.message}`);
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error("Supabase tidak mengembalikan catatan absensi yang telah dikoreksi.");
     return mapAttendanceFromDb(row);
   }
   async createAbsence(input: CreateAbsenceInput): Promise<Attendance> {
@@ -11289,6 +11576,7 @@ export class SupabaseLabRepository implements LabRepository {
       invoiceAmount: row.invoice_amount == null ? null : Number(row.invoice_amount),
       lateCorrectionReason: row.late_correction_reason || null,
       lateCorrectionBy: row.late_correction_by || null,
+      lateCorrectionType: row.late_correction_type || null,
       patientInvoicePriceAdjustedAt: row.patient_invoice_price_adjusted_at || null,
       patientInvoiceNewTreatmentPrice: row.patient_invoice_new_treatment_price == null
         ? null
@@ -11359,6 +11647,29 @@ export class SupabaseLabRepository implements LabRepository {
     return this.mapGipalCase(row);
   }
 
+  async recordCompletedGipalInsertion(data: {
+    caseId: string;
+    doctorId: string;
+    completedAt: string;
+    reason: string;
+    patientApprovalConfirmed: boolean;
+    actor: { id: string; name: string; role: UserRole };
+  }): Promise<GipalCase> {
+    ensureSupabaseConnected();
+    const { data: row, error } = await supabase.rpc("record_completed_gipal_insertion_correction", {
+      p_case_id: data.caseId,
+      p_doctor_id: data.doctorId,
+      p_completed_at: data.completedAt,
+      p_reason: data.reason,
+      p_patient_approval_confirmed: data.patientApprovalConfirmed
+    });
+    const result = Array.isArray(row) ? row[0] : row;
+    if (error || !result) {
+      throw new Error(`Gagal mencatat koreksi Insersi GIPAL: ${error?.message || "respons kosong"}`);
+    }
+    return this.mapGipalCase(result);
+  }
+
   async getLabOrderPayments(orderIds?: string[]): Promise<LabOrderPayment[]> {
     ensureSupabaseConnected();
     if (orderIds && orderIds.length === 0) return [];
@@ -11396,27 +11707,10 @@ export class SupabaseLabRepository implements LabRepository {
     invoiceDate: string;
     invoiceAmount: number;
     reason: string;
-    createdBy: string;
-    currentUserRole?: UserRole;
     patientTreatmentPrice?: number;
     priceCorrectionReason?: string;
   }): Promise<LabOrder> {
     ensureSupabaseConnected();
-    if (data.currentUserRole !== UserRole.SUPER_ADMIN) {
-      throw new Error("Hanya Super Admin yang dapat mencatat order lab terlambat.");
-    }
-    if (!isValidUUID(data.treatmentJobId)) throw new Error("ID tindakan tidak valid.");
-    if (!data.createdBy || !isValidUUID(data.createdBy)) throw new Error("ID pengguna Super Admin tidak valid.");
-    if (!isValidCalendarDateString(data.receivedDate) || !isValidCalendarDateString(data.invoiceDate)) {
-      throw new Error("Tanggal penerimaan hasil dan tanggal nota lab tidak valid.");
-    }
-    if (!Number.isSafeInteger(data.invoiceAmount) || data.invoiceAmount <= 0) {
-      throw new Error("Biaya nota lab harus berupa Rupiah bulat lebih besar dari nol.");
-    }
-    if (data.reason.trim().length < 5 || data.reason.trim().length > 500) {
-      throw new Error("Alasan koreksi wajib diisi 5 sampai 500 karakter.");
-    }
-
     if (data.patientTreatmentPrice !== undefined && (
       !Number.isSafeInteger(data.patientTreatmentPrice)
       || data.patientTreatmentPrice <= 0
@@ -11425,6 +11719,9 @@ export class SupabaseLabRepository implements LabRepository {
       || data.priceCorrectionReason.trim().length > 500
     )) {
       throw new Error("Harga tindakan baru dan alasan koreksinya wajib valid.");
+    }
+    if (data.patientTreatmentPrice === undefined && data.priceCorrectionReason?.trim()) {
+      throw new Error("Alasan koreksi harga tidak dapat dikirim tanpa harga baru.");
     }
 
     const rpcName = data.patientTreatmentPrice === undefined
@@ -11443,18 +11740,17 @@ export class SupabaseLabRepository implements LabRepository {
         p_price_correction_reason: data.priceCorrectionReason?.trim()
       } : {})
     };
-    const { data: row, error } = await supabase.rpc(rpcName, rpcArgs);
+    const { data: rows, error } = await supabase.rpc(rpcName, rpcArgs);
     if (error) throw new Error(`Gagal mencatat koreksi order laboratorium terlambat: ${error.message}`);
-    const savedRow = Array.isArray(row) ? row[0] : row;
-    if (!savedRow?.id) throw new Error("Database tidak mengembalikan order laboratorium yang dikoreksi.");
-    return this.mapLabOrder(savedRow);
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    if (!row) throw new Error("Koreksi order laboratorium tidak tersimpan.");
+    return this.mapLabOrder(row);
   }
 
   async adjustLateLabOrderInvoice(
     labOrderId: string,
     newTreatmentPrice: number,
-    reason: string,
-    currentUserRole?: UserRole
+    reason: string
   ): Promise<{
     invoiceId: string;
     invoiceNumber: string;
@@ -11466,9 +11762,6 @@ export class SupabaseLabRepository implements LabRepository {
     idempotent: boolean;
   }> {
     ensureSupabaseConnected();
-    if (currentUserRole !== UserRole.SUPER_ADMIN) {
-      throw new Error("Hanya Super Admin yang dapat mengoreksi harga invoice dari koreksi order lab.");
-    }
     if (!isValidUUID(labOrderId)) throw new Error("ID order laboratorium tidak valid.");
     if (!Number.isSafeInteger(newTreatmentPrice) || newTreatmentPrice <= 0) {
       throw new Error("Harga baru tindakan harus berupa Rupiah bulat lebih besar dari nol.");
@@ -11512,6 +11805,25 @@ export class SupabaseLabRepository implements LabRepository {
       throw new Error("Database mengembalikan nilai harga, saldo, atau status invoice yang tidak valid.");
     }
     return result;
+  }
+
+  async createPendingLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    expectedAt?: string | null;
+    reason: string;
+  }): Promise<LabOrder> {
+    ensureSupabaseConnected();
+    const { data: rows, error } = await supabase.rpc("record_pending_late_lab_order_for_completed_treatment", {
+      p_treatment_id: data.treatmentJobId,
+      p_lab_name: data.labName.trim(),
+      p_expected_at: data.expectedAt || null,
+      p_reason: data.reason.trim()
+    });
+    if (error) throw new Error(`Gagal membuat order lab susulan: ${error.message}`);
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    if (!row) throw new Error("Order lab susulan tidak tersimpan.");
+    return this.mapLabOrder(row);
   }
 
   async updateLabOrder(

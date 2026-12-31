@@ -45,8 +45,16 @@ import {
   Pencil
 } from "lucide-react";
 import { normalizeReferralServiceName } from "../utils/referralIncentives";
+import {
+  AccrualPeriod,
+  filterAccrualsByPeriod,
+  formatDateInputValue,
+  getAccrualPeriodUtcRange
+} from "../utils/accrualPeriodFilter";
+import { canCorrectAccrualDate } from "../utils/accrualDateCorrection";
 
 type CompensationRuleType = "PERCENTAGE" | "FIXED_PER_TREATMENT" | "BASE_SALARY" | "TAX_PERCENTAGE";
+const ACCRUAL_SYNC_BATCH_SIZE = 6;
 
 const compensationRuleOptions: Array<{
   type: CompensationRuleType;
@@ -113,6 +121,12 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   const [journals, setJournals] = useState<JournalEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncingAccruals, setSyncingAccruals] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+  const [accrualPeriod, setAccrualPeriod] = useState<AccrualPeriod>("MONTH");
+  const [accrualPeriodDate, setAccrualPeriodDate] = useState(() => formatDateInputValue(new Date()));
 
   const [activeTab, setActiveTab] = useState<"RULES" | "ACCRUALS">("RULES");
   const [showRuleModal, setShowRuleModal] = useState(false);
@@ -124,6 +138,10 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   const [isDeletingRule, setIsDeletingRule] = useState(false);
   const [accrualToDelete, setAccrualToDelete] = useState<CompensationAccrual | null>(null);
   const [isDeletingAccrual, setIsDeletingAccrual] = useState(false);
+  const [accrualToCorrect, setAccrualToCorrect] = useState<CompensationAccrual | null>(null);
+  const [accrualCorrectionDate, setAccrualCorrectionDate] = useState("");
+  const [accrualCorrectionReason, setAccrualCorrectionReason] = useState("");
+  const [isCorrectingAccrual, setIsCorrectingAccrual] = useState(false);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -177,6 +195,26 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
   const isAssistant = currentUser?.role === UserRole.DOCTOR_ASSISTANT;
   const isEmployeePortal = employeePortal && (
     currentUser?.role === UserRole.BRANCH_ADMIN || isAssistant
+  );
+  const consultationServiceIds = new Set(
+    services.filter((service) => service.code === "CONSULTATION").map((service) => service.id)
+  );
+  const consultationServiceNames = new Set(
+    services
+      .filter((service) => service.code === "CONSULTATION")
+      .map((service) => normalizeReferralServiceName(service.name))
+  );
+  const selectedCompensationStaff = staffList.find((staff) => staff.id === formStaffId);
+  const selectedStaffIsAssistantOrBranchAdmin =
+    selectedCompensationStaff?.position === StaffPosition.ASSISTANT ||
+    selectedCompensationStaff?.position === StaffPosition.BRANCH_ADMIN;
+  const ruleFormServices = selectedStaffIsAssistantOrBranchAdmin
+    ? services.filter((service) => service.code !== "CONSULTATION")
+    : services;
+
+  const periodAccruals = useMemo(
+    () => filterAccrualsByPeriod(accruals, accrualPeriod, accrualPeriodDate),
+    [accrualPeriod, accrualPeriodDate, accruals]
   );
 
   const loadData = async () => {
@@ -422,6 +460,16 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       setFormError("Mohon lengkapi semua field dengan benar");
       return;
     }
+    if (
+      selectedStaffIsAssistantOrBranchAdmin &&
+      selectedRuleTypes.some((type) =>
+        (type === "PERCENTAGE" || type === "FIXED_PER_TREATMENT") &&
+        consultationServiceIds.has(formServiceIds[type])
+      )
+    ) {
+      setFormError("Konsultasi tidak dapat diatur sebagai tindakan insentif asisten/admin.");
+      return;
+    }
 
     setIsSubmitting(true);
     setFormError("");
@@ -568,31 +616,108 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
     }
   };
 
+  const handleCorrectAccrualDate = async () => {
+    if (!accrualToCorrect || currentUser?.role !== UserRole.SUPER_ADMIN) return;
+    setIsCorrectingAccrual(true);
+    setErrorMessage(null);
+    setFeedbackMessage(null);
+    try {
+      const corrected = await compRepo.correctAccrualDate(
+        accrualToCorrect.id,
+        accrualCorrectionDate,
+        accrualCorrectionReason,
+        currentUser.role
+      );
+      setAccruals((current) => current.map((item) => item.id === corrected.id ? corrected : item));
+      setFeedbackMessage("Periode akrual berhasil dikoreksi dan alasannya tercatat di audit.");
+      setAccrualToCorrect(null);
+      setAccrualCorrectionReason("");
+      await loadData();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Gagal mengoreksi periode akrual.");
+    } finally {
+      setIsCorrectingAccrual(false);
+    }
+  };
+
   const handleSyncCompletedTreatmentAccruals = async () => {
     if (currentUser?.role !== UserRole.SUPER_ADMIN || syncingAccruals) return;
+    const syncRange = getAccrualPeriodUtcRange(accrualPeriod, accrualPeriodDate);
+    if (!syncRange) {
+      setErrorMessage("Pilih periode akrual yang valid untuk sinkronisasi.");
+      return;
+    }
     setSyncingAccruals(true);
     setErrorMessage(null);
     setFeedbackMessage(null);
     try {
-      const treatments = await treatmentRepo.listTreatments(currentUser.role, currentUser.branchId, currentUser.doctorId);
-      const completedTreatments = treatments.filter((treatment) =>
-        treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN
+      const completedTreatments = await treatmentRepo.listTreatmentsWithPaidInvoicesInPeriod(
+        syncRange.startInclusive,
+        syncRange.endExclusive
       );
-      let createdCount = 0;
+      const createdAccruals: CompensationAccrual[] = [];
       const failures: string[] = [];
-      for (const treatment of completedTreatments) {
-        try {
-          createdCount += (await compRepo.calculateAndAccrueForTreatment(treatment.id)).length;
-        } catch (err) {
-          failures.push(`${treatment.id}: ${err instanceof Error ? err.message : "kesalahan tidak diketahui"}`);
+      setSyncProgress({ completed: 0, total: completedTreatments.length });
+      for (let offset = 0; offset < completedTreatments.length; offset += ACCRUAL_SYNC_BATCH_SIZE) {
+        const batch = completedTreatments.slice(offset, offset + ACCRUAL_SYNC_BATCH_SIZE);
+        const results = await Promise.all(batch.map(async (treatment) => {
+          try {
+            return { accruals: await compRepo.calculateAndAccrueForTreatment(treatment.id), failure: null };
+          } catch (err) {
+            return {
+              accruals: [],
+              failure: `${treatment.id}: ${err instanceof Error ? err.message : "kesalahan tidak diketahui"}`
+            };
+          }
+        }));
+        for (const result of results) {
+          createdAccruals.push(...result.accruals);
+          if (result.failure) failures.push(result.failure);
         }
+        setSyncProgress({
+          completed: Math.min(offset + batch.length, completedTreatments.length),
+          total: completedTreatments.length
+        });
       }
 
-      await loadData();
+      const treatmentsById = new Map(completedTreatments.map((treatment) => [treatment.id, treatment]));
+      const treatmentsByVisitId = new Map<string, TreatmentJob[]>();
+      completedTreatments.forEach((treatment) => {
+        treatmentsByVisitId.set(treatment.visitId, [
+          ...(treatmentsByVisitId.get(treatment.visitId) || []),
+          treatment
+        ]);
+      });
+      const newAccruals = createdAccruals.filter((accrual) => !accruals.some((item) => item.id === accrual.id));
+      setAccruals((current) => {
+        const existingIds = new Set(current.map((item) => item.id));
+        return [...newAccruals.filter((item) => !existingIds.has(item.id)), ...current];
+      });
+      setAccrualSourceTreatments((current) => {
+        const next = new Map(current);
+        newAccruals.forEach((accrual) => {
+          const referralSource = accrual.sourceId.match(/^referral:visit:([^:]+)(?::treatment:([^:]+))?$/);
+          const treatment = referralSource?.[2]
+            ? treatmentsById.get(referralSource[2])
+            : referralSource?.[1]
+              ? treatmentsByVisitId.get(referralSource[1]) || []
+              : treatmentsById.get(accrual.sourceId);
+          next.set(accrual.sourceId, Array.isArray(treatment) ? treatment : treatment ? [treatment] : []);
+        });
+        return next;
+      });
+      setAccrualPatientNames((current) => {
+        const next = new Map(current);
+        completedTreatments.forEach((treatment) => {
+          const patient = patients.find((item) => item.id === treatment.patientId);
+          if (patient) next.set(patient.id, patient.fullName || patient.name);
+        });
+        return next;
+      });
       setFeedbackMessage(
-        createdCount > 0
-          ? `${createdCount} akrual kompensasi berhasil disinkronkan dari tindakan selesai dengan invoice lunas.`
-          : `Tidak ada akrual baru dari ${completedTreatments.length} tindakan selesai. Pastikan invoice terkait sudah LUNAS serta aturan kompensasi aktif dan tanggal berlakunya sesuai.`
+        newAccruals.length > 0
+          ? `${newAccruals.length} akrual kompensasi berhasil disinkronkan dari ${completedTreatments.length} tindakan dengan invoice lunas pada periode yang dipilih.`
+          : `Tidak ada akrual baru dari ${completedTreatments.length} tindakan selesai dengan invoice lunas pada periode yang dipilih. Pastikan aturan kompensasi aktif dan tanggal berlakunya sesuai.`
       );
       if (failures.length > 0) {
         setErrorMessage(`${failures.length} tindakan gagal disinkronkan. Contoh: ${failures[0]}`);
@@ -601,6 +726,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
       setErrorMessage(err instanceof Error ? err.message : "Gagal menyinkronkan akrual tindakan selesai.");
     } finally {
       setSyncingAccruals(false);
+      setSyncProgress(null);
     }
   };
 
@@ -1149,9 +1275,12 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                           <button
                             type="button"
                             onClick={() => openReferralRateModal(rates[0])}
+                            disabled={consultationServiceNames.has(normalizeReferralServiceName(rates[0].serviceName))}
                             className="rounded-md border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
                           >
-                            Ubah
+                            {consultationServiceNames.has(normalizeReferralServiceName(rates[0].serviceName))
+                              ? "Dinonaktifkan"
+                              : "Ubah"}
                           </button>
                         </td>
                       </tr>
@@ -1180,7 +1309,9 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                 <button
                   type="button"
                   onClick={() => openAssistantRateModal()}
-                  disabled={services.every((service) => assistantTreatmentRates.some((rate) => rate.serviceId === service.id))}
+                  disabled={services
+                    .filter((service) => service.code !== "CONSULTATION")
+                    .every((service) => assistantTreatmentRates.some((rate) => rate.serviceId === service.id))}
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-[10px] font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -1217,9 +1348,10 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                           <button
                             type="button"
                             onClick={() => openAssistantRateModal(rate)}
-                            className="rounded-md border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
+                            disabled={consultationServiceIds.has(rate.serviceId)}
+                            className="rounded-md border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            Ubah
+                            {consultationServiceIds.has(rate.serviceId) ? "Dinonaktifkan" : "Ubah"}
                           </button>
                         </td>
                       </tr>
@@ -1244,21 +1376,56 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
         <>
         <div className="bg-white rounded-xl border border-slate-200/80 shadow-sm overflow-hidden">
           {currentUser?.role === UserRole.SUPER_ADMIN && (
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 p-3 border-b border-slate-100">
-              <p className="text-xs text-slate-500">
-                Sinkronkan kompensasi tindakan yang sudah selesai dan invoice-nya lunas. Akrual yang sudah ada tidak diduplikasi.
-              </p>
+            <div className="flex flex-col gap-3 p-3 border-b border-slate-100 sm:flex-row sm:items-end sm:justify-between">
+              <div className="space-y-2">
+                <p className="text-xs text-slate-500">
+                  Sinkronisasi mengikuti filter periode di bawah. Hanya tindakan selesai dengan invoice lunas pada periode itu yang diperiksa; akrual yang sudah ada tidak diduplikasi.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={handleSyncCompletedTreatmentAccruals}
-                disabled={syncingAccruals}
+                disabled={syncingAccruals || !getAccrualPeriodUtcRange(accrualPeriod, accrualPeriodDate)}
                 className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingAccruals ? "animate-spin" : ""}`} />
-                {syncingAccruals ? "Menyinkronkan..." : "Sinkronkan Tindakan Lunas"}
+                {syncingAccruals
+                  ? syncProgress
+                    ? `Sinkron ${syncProgress.completed}/${syncProgress.total}...`
+                    : "Menyiapkan sinkronisasi..."
+                  : "Sinkronkan Periode Dipilih"}
               </button>
             </div>
           )}
+          <div className="flex flex-wrap items-end gap-3 p-3 border-b border-slate-100">
+            <label className="flex flex-col gap-1 text-[11px] font-semibold text-slate-600">
+              Periode
+              <select
+                value={accrualPeriod}
+                onChange={(event) => setAccrualPeriod(event.target.value as AccrualPeriod)}
+                className="min-w-36 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700"
+              >
+                <option value="DAY">Harian</option>
+                <option value="WEEK">Mingguan (Senin–Minggu)</option>
+                <option value="MONTH">Bulanan</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] font-semibold text-slate-600">
+              {accrualPeriod === "MONTH" ? "Bulan" : accrualPeriod === "WEEK" ? "Tanggal dalam minggu" : "Tanggal"}
+              <input
+                type={accrualPeriod === "MONTH" ? "month" : "date"}
+                value={accrualPeriod === "MONTH" ? accrualPeriodDate.slice(0, 7) : accrualPeriodDate}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  if (value) setAccrualPeriodDate(accrualPeriod === "MONTH" ? `${value}-01` : value);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700"
+              />
+            </label>
+            <span className="pb-2 text-[11px] text-slate-500">
+              {periodAccruals.length} akrual pada periode ini
+            </span>
+          </div>
           <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -1287,8 +1454,14 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                       : "Belum ada akrual kompensasi tercatat. Akrual hanya dihitung setelah tindakan selesai dan invoice LUNAS; Super Admin dapat menyinkronkan tindakan yang memenuhi syarat."}
                   </td>
                 </tr>
+              ) : periodAccruals.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                    Tidak ada akrual pada periode yang dipilih.
+                  </td>
+                </tr>
               ) : (
-                accruals.map((a) => {
+                periodAccruals.map((a) => {
                   const jrn = getCompensationJournal(a.id);
                   const sourceTreatments = accrualSourceTreatments.get(a.sourceId) || [];
                   const patientId = sourceTreatments[0]?.patientId;
@@ -1381,6 +1554,24 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                               Menunggu payroll
                             </span>
                           )}
+                          {currentUser?.role === UserRole.SUPER_ADMIN &&
+                            canCorrectAccrualDate(a.sourceId, a.ruleIdSnapshot) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAccrualToCorrect(a);
+                                  setAccrualCorrectionDate(a.accruedAt.slice(0, 10));
+                                  setAccrualCorrectionReason("");
+                                  setErrorMessage(null);
+                                }}
+                                disabled={Boolean(jrn)}
+                                className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+                                title={jrn ? "Akrual dengan jurnal tidak dapat dikoreksi" : "Koreksi tanggal akrual"}
+                                aria-label={`Koreksi tanggal akrual ${info.name}`}
+                              >
+                                <Calendar className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           {currentUser?.role === UserRole.SUPER_ADMIN && (
                             <button
                               onClick={() => setAccrualToDelete(a)}
@@ -1635,8 +1826,14 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                                 >
                                   <option value="">Tarif dasar — tindakan lain</option>
                                   {[...new Set([
-                                    ...services.map((service) => service.name),
-                                    ...referralRates.map((rate) => rate.serviceName).filter((name): name is string => Boolean(name))
+                                    ...services
+                                      .filter((service) => service.code !== "CONSULTATION")
+                                      .map((service) => service.name),
+                                    ...referralRates
+                                      .map((rate) => rate.serviceName)
+                                      .filter((name): name is string =>
+                                        Boolean(name) && !consultationServiceNames.has(normalizeReferralServiceName(name))
+                                      )
                                   ])].map((name) => (
                                     <option key={name} value={name}>{name}</option>
                                   ))}
@@ -1712,7 +1909,14 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                                   className="w-full rounded-lg border border-slate-200 bg-white p-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
                                 >
                                   <option value="">Semua layanan tindakan</option>
-                                  {services.map((service) => (
+                                  {editingRule &&
+                                    selectedStaffIsAssistantOrBranchAdmin &&
+                                    consultationServiceIds.has(formServiceIds[serviceType]) && (
+                                      <option value={formServiceIds[serviceType]} disabled>
+                                        Konsultasi (insentif dinonaktifkan)
+                                      </option>
+                                    )}
+                                  {ruleFormServices.map((service) => (
                                     <option key={service.id} value={service.id}>
                                       {service.name} (Dasar: Rp {service.basePrice.toLocaleString("id-ID")})
                                     </option>
@@ -1819,6 +2023,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                 >
                   <option value="">Pilih tindakan</option>
                   {services
+                    .filter((service) => service.code !== "CONSULTATION")
                     .filter((service) => editingAssistantRate?.serviceId === service.id ||
                       !assistantTreatmentRates.some((rate) => rate.serviceId === service.id))
                     .map((service) => (
@@ -1942,6 +2147,64 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
                 className="px-4 py-2 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
               >
                 {isDeletingAccrual ? "Menghapus..." : "Ya, Hapus Akrual"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {accrualToCorrect && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-100 max-w-md w-full p-6">
+            <div className="w-12 h-12 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center mx-auto mb-4">
+              <Calendar className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-bold text-slate-900 text-center">Koreksi Periode Akrual</h3>
+            <p className="text-xs text-slate-600 text-center mt-2 leading-relaxed">
+              Nominal insentif tetap sama. Tanggal pilihan harus sama dengan tanggal pembayaran sukses terakhir pada invoice atau kunjungan terkait.
+              Koreksi ditolak jika akrual sudah masuk payroll atau memiliki jurnal; tanggal dan alasan perubahan disimpan untuk audit.
+            </p>
+            <div className="mt-5 space-y-3">
+              <label className="block text-[11px] font-semibold text-slate-700">
+                Tanggal akrual
+                <input
+                  type="date"
+                  value={accrualCorrectionDate}
+                  onChange={(event) => setAccrualCorrectionDate(event.target.value)}
+                  required
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-2 text-xs"
+                />
+              </label>
+              <label className="block text-[11px] font-semibold text-slate-700">
+                Alasan koreksi
+                <textarea
+                  value={accrualCorrectionReason}
+                  onChange={(event) => setAccrualCorrectionReason(event.target.value)}
+                  minLength={5}
+                  maxLength={500}
+                  required
+                  rows={3}
+                  placeholder="Contoh: Pembayaran diterima 29 November, terlambat dicatat; insentif masuk payroll November."
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-2 text-xs"
+                />
+              </label>
+            </div>
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                disabled={isCorrectingAccrual}
+                onClick={() => setAccrualToCorrect(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isCorrectingAccrual || !accrualCorrectionDate || accrualCorrectionReason.trim().length < 5}
+                onClick={handleCorrectAccrualDate}
+                className="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-xs disabled:opacity-50"
+              >
+                {isCorrectingAccrual ? "Menyimpan..." : "Simpan Koreksi"}
               </button>
             </div>
           </div>

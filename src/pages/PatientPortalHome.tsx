@@ -54,6 +54,13 @@ import {
 } from "../types/domain";
 import { getTodayDateString, getTomorrowDateString, getOperationalDateString, toOperationalDateTime } from "../utils/dateUtils";
 import { getVisitStatusForQueueStatus } from "../utils/bookingQueueGuards";
+import {
+  clearStoredReferralStaffId,
+  getStoredReferralStaffId,
+  isValidReferralStaffId,
+  isBookingRequested,
+  storeReferralStaffId
+} from "../utils/patientReferral";
 import { getVisiblePromotions } from "../utils/promotionUtils";
 import { supabase } from "../lib/supabase";
 import { isLocalPatientDemoEnabled } from "../utils/localPatientDemo";
@@ -170,7 +177,12 @@ export const PatientPortalHome: React.FC = () => {
     loadWarnings
   } = useApp();
   const { navigate } = useRouter();
-  const [section, setSection] = useState<PatientSection>("home");
+  const [section, setSection] = useState<PatientSection>(() =>
+    isBookingRequested(window.location.search) ? "appointments" : "home"
+  );
+  useEffect(() => {
+    storeReferralStaffId(window.location.search);
+  }, []);
   const [formBranchId, setFormBranchId] = useState("");
   const [formDate, setFormDate] = useState(getTomorrowDateString());
   const [formDoctorId, setFormDoctorId] = useState("");
@@ -766,6 +778,26 @@ export const PatientPortalHome: React.FC = () => {
 
     setIsSubmittingBooking(true);
     try {
+      let referringStaffId = getStoredReferralStaffId();
+      let referralWasInactive = false;
+      if (referringStaffId) {
+        const { data: activeReferralStaffId, error: referralValidationError } = await supabase.rpc(
+          "get_active_booking_referral_staff_id",
+          { p_staff_id: referringStaffId }
+        );
+        if (referralValidationError) {
+          throw new Error(`Gagal memvalidasi link referral: ${referralValidationError.message}`);
+        }
+
+        const normalizedActiveStaffId = isValidReferralStaffId(activeReferralStaffId)
+          ? activeReferralStaffId
+          : null;
+        referringStaffId = normalizedActiveStaffId?.toLowerCase() === referringStaffId.toLowerCase()
+          ? normalizedActiveStaffId
+          : null;
+        referralWasInactive = referringStaffId === null;
+      }
+
       const createdBooking = await bookingRepo.createBooking({
         patientId: currentUser.patientId,
         branchId: selectedBranch.id,
@@ -781,12 +813,16 @@ export const PatientPortalHome: React.FC = () => {
         patientNameSnapshot: patientName,
         doctorNameSnapshot: selectedDoctor.name,
         branchNameSnapshot: selectedBranch.name,
-        scheduleVerified: true
+        scheduleVerified: true,
+        referringStaffId
       }, UserRole.PATIENT);
 
+      clearStoredReferralStaffId();
       setBookings((existing) => [createdBooking, ...existing.filter((booking) => booking.id !== createdBooking.id)]
         .sort((a, b) => new Date(a.bookingDateTime).getTime() - new Date(b.bookingDateTime).getTime()));
-      setBookingSubmitSuccess("Permintaan janji temu berhasil dikirim. Statusnya menunggu konfirmasi klinik.");
+      setBookingSubmitSuccess(referralWasInactive
+        ? "Permintaan janji temu berhasil dikirim tanpa referral karena staf pada link sudah tidak aktif."
+        : "Permintaan janji temu berhasil dikirim. Statusnya menunggu konfirmasi klinik.");
       setFormNotes("");
     } catch (submitError) {
       setBookingSubmitError(submitError instanceof Error ? submitError.message : "Gagal mengirim permintaan janji temu.");

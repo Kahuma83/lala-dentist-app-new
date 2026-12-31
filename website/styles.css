@@ -61,6 +61,7 @@ button { font: inherit; }
 .hero-benefits small { margin-top: 3px; color: #777078; font-size: 9px; line-height: 1.55; }
 .hero__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
 .hero__install-note { max-width: 480px; margin: 12px 0 0; color: #817a7f; font-size: 8px; line-height: 1.6; }
+.hero__referral-note { max-width: 490px; margin: 16px 0 0; padding: 10px 12px; border: 1px solid #e9d9b8; border-radius: 9px; background: rgba(255,255,255,.82); color: #72551f; font-size: 10px; line-height: 1.6; }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 11px; min-height: 48px; padding: 0 19px; border: 0; border-radius: 7px; font-size: 11px; font-weight: 800; transition: transform .2s ease, background .2s ease, box-shadow .2s ease; }
 .button:hover { transform: translateY(-2px); }
 .button--primary { background: #ed9b17; box-shadow: 0 8px 18px rgba(223,143,14,.2); color: #271d10; }

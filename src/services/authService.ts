@@ -32,7 +32,8 @@ export class AuthService {
     email: string,
     password: string,
     name: string,
-    patientDetails: PatientRegistrationDetails
+    patientDetails: PatientRegistrationDetails,
+    emailRedirectTo = `${window.location.origin}/patient/confirm`
   ): Promise<void> {
     if (isLocalPatientDemoEnabled) {
       throw new Error("Pendaftaran tidak tersedia di mode demo lokal.");
@@ -81,7 +82,7 @@ export class AuthService {
           gender: patientDetails.gender,
           address: cleanAddress
         },
-        emailRedirectTo: `${window.location.origin}/patient/confirm`
+        emailRedirectTo
       }
     });
     if (error) {
@@ -92,7 +93,10 @@ export class AuthService {
     }
   }
 
-  static async resendPatientConfirmation(email: string): Promise<void> {
+  static async resendPatientConfirmation(
+    email: string,
+    emailRedirectTo = `${window.location.origin}/patient/confirm`
+  ): Promise<void> {
     if (isLocalPatientDemoEnabled) {
       throw new Error("Verifikasi email tidak digunakan di mode demo lokal.");
     }
@@ -107,7 +111,7 @@ export class AuthService {
       type: "signup",
       email: cleanEmail,
       options: {
-        emailRedirectTo: `${window.location.origin}/patient/confirm`
+        emailRedirectTo
       }
     });
     if (error) {

@@ -453,6 +453,18 @@ export interface AttendanceRepository {
     actorRole?: UserRole;
     actorId?: string;
   }): Promise<Attendance>;
+  requestCheckOutCorrection(
+    input: { attendanceId: string; checkOutAt: string; reason: string },
+    currentUserRole?: UserRole,
+    currentStaffId?: string | null
+  ): Promise<Attendance>;
+  correctScheduledEndTime(input: {
+    attendanceId: string;
+    scheduledEndAt: string;
+    reason: string;
+    actorRole?: UserRole;
+    actorId?: string;
+  }): Promise<Attendance>;
   createAbsence(input: CreateAbsenceInput, currentUserRole?: UserRole, userBranchId?: string | null): Promise<Attendance>;
 }
 
@@ -694,6 +706,10 @@ export interface TreatmentRepository {
     userBranchId?: string | null,
     currentUserId?: string | null
   ): Promise<TreatmentJob[]>;
+  listTreatmentsWithPaidInvoicesInPeriod(
+    startInclusive: string,
+    endExclusive: string
+  ): Promise<TreatmentJob[]>;
   getTreatmentById(
     id: string,
     currentUserRole?: UserRole,
@@ -750,6 +766,12 @@ export interface TreatmentRepository {
     userBranchId?: string | null,
     currentUserId?: string | null,
     actorData?: { actorId?: string; actorRole?: UserRole; actorNameSnapshot?: string; notes?: string }
+  ): Promise<TreatmentJob>;
+  requestTreatmentLabOrder(
+    id: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null,
+    currentUserId?: string | null
   ): Promise<TreatmentJob>;
   markTreatmentWaitingForLab(
     id: string,
@@ -814,6 +836,14 @@ export interface LabRepository {
     insertionInvoiceItemId: string;
   }): Promise<GipalCase>;
   linkGipalInsertion(caseId: string, treatmentJobId: string): Promise<GipalCase>;
+  recordCompletedGipalInsertion(data: {
+    caseId: string;
+    doctorId: string;
+    completedAt: string;
+    reason: string;
+    patientApprovalConfirmed: boolean;
+    actor: { id: string; name: string; role: UserRole };
+  }): Promise<GipalCase>;
   getLabOrderPayments(orderIds?: string[]): Promise<LabOrderPayment[]>;
   createLabOrder(data: {
     treatmentJobId: string;
@@ -830,16 +860,13 @@ export interface LabRepository {
     invoiceDate: string;
     invoiceAmount: number;
     reason: string;
-    createdBy: string;
-    currentUserRole?: UserRole;
     patientTreatmentPrice?: number;
     priceCorrectionReason?: string;
   }): Promise<LabOrder>;
   adjustLateLabOrderInvoice(
     labOrderId: string,
     newTreatmentPrice: number,
-    reason: string,
-    currentUserRole?: UserRole
+    reason: string
   ): Promise<{
     invoiceId: string;
     invoiceNumber: string;
@@ -850,6 +877,12 @@ export interface LabRepository {
     status: InvoiceStatus;
     idempotent: boolean;
   }>;
+  createPendingLateLabOrder(data: {
+    treatmentJobId: string;
+    labName: string;
+    expectedAt?: string | null;
+    reason: string;
+  }): Promise<LabOrder>;
   updateLabOrder(
     id: string,
     updates: Partial<Pick<LabOrder, "labName" | "status" | "expectedAt" | "sentAt" | "receivedAt" | "invoiceReceivedAt" | "invoiceNumber" | "invoiceDate" | "invoiceAmount">>
@@ -1119,6 +1152,14 @@ export interface PaymentRepository {
     id: string,
     reason: string,
     reversedBy: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<PaymentTransaction>;
+  correctPaymentMethod(
+    id: string,
+    paymentMethod: PaymentMethod,
+    referenceNumber: string | undefined,
+    reason: string,
     currentUserRole?: UserRole,
     userBranchId?: string | null
   ): Promise<PaymentTransaction>;

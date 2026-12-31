@@ -19,6 +19,7 @@ export interface RealtimeSyncOptions {
   onMedicalRecordChange?: (payload: any) => void;
   onInvoiceChange?: (payload: any) => void;
   onPaymentChange?: (payload: any) => void;
+  onJournalChange?: (eventType: string, payload: any) => void;
   onAnyChange?: (table: string, eventType: string, payload: any) => void;
 }
 
@@ -85,6 +86,9 @@ export function useRealtimeSync(options: RealtimeSyncOptions = {}): RealtimeSync
         currentOptions.onInvoiceChange(payload);
       } else if (table === "payment_transactions" && currentOptions.onPaymentChange) {
         currentOptions.onPaymentChange(payload);
+      }
+      if (table === "journal_entries" && currentOptions.onJournalChange) {
+        currentOptions.onJournalChange(eventType, payload);
       }
 
       // Debounce generic change trigger

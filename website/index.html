@@ -6,13 +6,13 @@
     <meta name="theme-color" content="#f4fbf9" />
     <meta
       name="description"
-      content="Informasi perawatan gigi profesional, nyaman, dan terjangkau di 4 cabang aktif Jember. Booking online dan pantau antrean melalui aplikasi pasien Lala Dentist."
+      content="Informasi perawatan gigi profesional di Jember dan booking online melalui browser Portal Pasien Lala Dentist. Pemasangan aplikasi opsional."
     />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="Lala Dentist — Praktis untuk Setiap Kunjungan" />
     <meta
       property="og:description"
-      content="Reservasi dokter gigi online, pantau antrean live dari rumah, dan temukan informasi layanan Lala Dentist di Jember."
+      content="Booking dokter gigi online melalui browser tanpa perlu memasang aplikasi. Temukan layanan dan cabang Lala Dentist di Jember."
     />
     <link rel="canonical" href="https://laladentist.id/" />
     <link rel="icon" href="/assets/lala-dentist-logo.png" type="image/png" />
@@ -51,27 +51,27 @@
       <section class="hero" id="aplikasi">
         <div class="hero__inner container">
           <div class="hero__copy">
-            <h1 id="hero-title">Urus kunjungan, <span>lebih mudah dari HP.</span></h1>
+            <h1 id="hero-title">Booking gigi, <span>langsung dari browser.</span></h1>
             <p class="hero__text" id="hero-description">
-              Informasi lengkap perawatan gigi profesional, nyaman, &amp; terjangkau di 4 cabang aktif Jember.
-              Nikmati kemudahan <strong>Aplikasi Android Lala Dentist</strong> untuk reservasi dokter gigi
-              real-time, pantau nomor antrean live, dan cek promo khusus yang sedang tersedia.
+              Pilih cabang, dokter, dan jadwal kunjungan secara online melalui Portal Pasien Lala Dentist.
+              Tidak perlu memasang aplikasi untuk membuat janji temu.
             </p>
             <ul class="hero-benefits">
-              <li><span aria-hidden="true">✓</span><span><strong>Reservasi real-time via App Android</strong><small>Pilih dokter dan jadwal kunjungan secara online.</small></span></li>
+              <li><span aria-hidden="true">✓</span><span><strong>Booking online tanpa instalasi</strong><small>Pilih cabang, dokter, dan jadwal melalui browser.</small></span></li>
               <li><span aria-hidden="true">◷</span><span><strong>Monitoring Antrean Live dari Rumah</strong><small>Pantau perkembangan nomor antrean sebelum berangkat.</small></span></li>
               <li><span aria-hidden="true">⌖</span><span><strong>4 Cabang Aktif + Kampus Segera Hadir</strong><small>Pilih lokasi yang nyaman atau nantikan cabang Kampus.</small></span></li>
               <li><span aria-hidden="true">✦</span><span><strong>Dokter Spesialis &amp; Alat Modern</strong><small>Kenali layanan dan promo yang sedang tersedia.</small></span></li>
             </ul>
+            <p class="hero__referral-note" id="referral-note" hidden></p>
             <div class="hero__actions">
-              <a class="button button--primary" id="hero-button" href="https://pasien.laladentist.id/patient-install.html">
-                Unduh aplikasi <span aria-hidden="true">↗</span>
+              <a class="button button--primary" id="hero-button" href="https://pasien.laladentist.id/patient/login?booking=1">
+                Booking online <span aria-hidden="true">↗</span>
               </a>
-              <a class="button button--secondary" href="https://pasien.laladentist.id/patient/register">
-                Buat akun pasien
+              <a class="button button--secondary" id="install-button" href="https://pasien.laladentist.id/patient-install.html">
+                Pasang aplikasi (opsional)
               </a>
             </div>
-            <p class="hero__install-note">Bisa ditambahkan ke layar utama Android dari browser yang mendukung. Portal ini berbasis web, bukan APK.</p>
+            <p class="hero__install-note">Pasien baru perlu membuat akun dan memverifikasi email. Pemasangan aplikasi tetap opsional.</p>
           </div>
         </div>
       </section>
@@ -106,7 +106,7 @@
           <p class="medical-note">Informasi ini bersifat umum. Rencana perawatan dan estimasi biaya ditentukan setelah pemeriksaan oleh dokter gigi.</p>
           <div class="journey-cta">
             <p>Siap bertanya tentang behel?</p>
-            <a class="button button--primary" href="https://pasien.laladentist.id/patient/register">Jadwalkan konsultasi <span aria-hidden="true">↗</span></a>
+            <a class="button button--primary" href="https://pasien.laladentist.id/patient/login?booking=1">Jadwalkan konsultasi <span aria-hidden="true">↗</span></a>
           </div>
         </div>
       </section>
@@ -117,7 +117,7 @@
             <div class="eyebrow"><span class="eyebrow__dot"></span> KENALI KLINIK KAMI</div>
             <h2 id="clinic-feature-title">Ruang untuk merawat <span>senyummu.</span></h2>
             <p>Lihat suasana ruang perawatan Lala Dentist, lalu rencanakan kunjunganmu dengan lebih praktis melalui Portal Pasien.</p>
-            <a class="clinic-feature__link" href="https://pasien.laladentist.id/patient/register">Rencanakan kunjungan <span aria-hidden="true">↗</span></a>
+            <a class="clinic-feature__link" href="https://pasien.laladentist.id/patient/login?booking=1">Rencanakan kunjungan <span aria-hidden="true">↗</span></a>
           </div>
           <img class="clinic-feature__image" src="/assets/clinic-interior.jpg" alt="Ruang perawatan di klinik Lala Dentist" loading="lazy" />
         </div>
@@ -163,15 +163,15 @@
             <p>Dari konsultasi sampai perawatan rutin, mulai dengan pemeriksaan dan diskusi bersama dokter gigi.</p>
           </div>
           <div class="service-grid">
-            <a class="service-card service-card--ortho" href="https://pasien.laladentist.id/patient/register">
+            <a class="service-card service-card--ortho" href="https://pasien.laladentist.id/patient/login?booking=1">
               <span class="service-card__tag">SMILE JOURNEY</span><span class="service-card__symbol" aria-hidden="true">✳</span>
               <h3>Behel & ortodonti</h3><p>Konsultasikan susunan gigi dan pilihan perawatan ortodonti.</p><span class="service-card__link">Kenali lebih lanjut <b>↗</b></span>
             </a>
-            <a class="service-card service-card--check" href="https://pasien.laladentist.id/patient/register">
+            <a class="service-card service-card--check" href="https://pasien.laladentist.id/patient/login?booking=1">
               <span class="service-card__tag">START HERE</span><span class="service-card__symbol" aria-hidden="true">⌕</span>
               <h3>Konsultasi & pemeriksaan</h3><p>Ceritakan keluhanmu dan cari tahu langkah perawatan berikutnya.</p><span class="service-card__link">Buat janji <b>↗</b></span>
             </a>
-            <a class="service-card service-card--routine" href="https://pasien.laladentist.id/patient/register">
+            <a class="service-card service-card--routine" href="https://pasien.laladentist.id/patient/login?booking=1">
               <span class="service-card__tag">KEEP IT FRESH</span><span class="service-card__symbol" aria-hidden="true">✦</span>
               <h3>Scaling & perawatan rutin</h3><p>Diskusikan cara menjaga kesehatan gigi dan mulut bersama dokter.</p><span class="service-card__link">Buat janji <b>↗</b></span>
             </a>
@@ -215,7 +215,7 @@
       <section class="final-cta">
         <div class="container final-cta__inner">
           <div><span class="eyebrow eyebrow--light"><span class="eyebrow__dot"></span> READY WHEN YOU ARE</span><h2>Next stop: <span>senyum makin pede.</span></h2><p>Mulai dengan konsultasi. Sisanya, jalani satu langkah dalam satu waktu.</p></div>
-          <a class="button button--lime" href="https://pasien.laladentist.id/patient/register">Atur kunjungan <span aria-hidden="true">↗</span></a>
+          <a class="button button--lime" href="https://pasien.laladentist.id/patient/login?booking=1">Atur kunjungan <span aria-hidden="true">↗</span></a>
         </div>
       </section>
     </main>

@@ -201,6 +201,76 @@ describe("RBAC DOCTOR_ASSISTANT Audit & Integrity Tests", () => {
     expect(handedOver.status).toBe(TreatmentJobStatus.DISERAHKAN);
   });
 
+  it("Assistant and Super Admin can record an approved final price for external treatment", async () => {
+    const ordinaryTreatment = db.treatmentJobs.find((treatment) => treatment.id === "treatment-job-1");
+    if (!ordinaryTreatment) throw new Error("Treatment fixture tidak ditemukan");
+    const externalTreatment = {
+      ...ordinaryTreatment,
+      externalDoctorId: "external-doctor-test",
+      status: TreatmentJobStatus.DALAM_PROSES,
+      startedAt: new Date().toISOString(),
+      priceSnapshot: 150000
+    };
+    db.treatmentJobs.push(
+      { ...externalTreatment, id: "external-final-price-assistant-test" },
+      { ...externalTreatment, id: "external-final-price-admin-test" },
+      { ...externalTreatment, id: "external-final-price-other-branch-test", branchId: kampusBranchId }
+    );
+
+    const assistantCompletion = await treatmentRepo.completeTreatmentJob(
+      "external-final-price-assistant-test",
+      assistantRole,
+      gebangBranchId,
+      claryStaffId,
+      { actorId: claryStaffId, actorRole: assistantRole, actorNameSnapshot: "Asisten Gebang" },
+      { finalPriceSnapshot: 175000, patientApprovalConfirmed: true }
+    );
+    expect(assistantCompletion.priceSnapshot).toBe(175000);
+
+    const adminCompletion = await treatmentRepo.completeTreatmentJob(
+      "external-final-price-admin-test",
+      UserRole.SUPER_ADMIN,
+      undefined,
+      "super-admin-user",
+      { actorId: "super-admin-user", actorRole: UserRole.SUPER_ADMIN, actorNameSnapshot: "Super Admin" },
+      { finalPriceSnapshot: 180000, patientApprovalConfirmed: true }
+    );
+    expect(adminCompletion.priceSnapshot).toBe(180000);
+
+    await expect(
+      treatmentRepo.completeTreatmentJob(
+        "external-final-price-other-branch-test",
+        assistantRole,
+        gebangBranchId,
+        claryStaffId,
+        { actorId: claryStaffId, actorRole: assistantRole, actorNameSnapshot: "Asisten Gebang" },
+        { finalPriceSnapshot: 175000, patientApprovalConfirmed: true }
+      )
+    ).rejects.toThrow("Asisten tidak memiliki izin");
+
+    await expect(
+      treatmentRepo.completeTreatmentJob(
+        "external-final-price-other-branch-test",
+        UserRole.SUPER_ADMIN,
+        undefined,
+        "super-admin-user",
+        { actorId: "super-admin-user", actorRole: UserRole.SUPER_ADMIN, actorNameSnapshot: "Super Admin" },
+        { finalPriceSnapshot: 175000, patientApprovalConfirmed: false }
+      )
+    ).rejects.toThrow("Konfirmasi bahwa pasien menyetujui harga final");
+
+    await expect(
+      treatmentRepo.completeTreatmentJob(
+        "external-final-price-other-branch-test",
+        UserRole.SUPER_ADMIN,
+        undefined,
+        "super-admin-user",
+        { actorId: "super-admin-user", actorRole: UserRole.SUPER_ADMIN, actorNameSnapshot: "Super Admin" },
+        { finalPriceSnapshot: 175000.5, patientApprovalConfirmed: true }
+      )
+    ).rejects.toThrow("Harga final harus berupa angka Rupiah bulat");
+  });
+
   it("11. Internal replacement assignment supersedes the original doctor for finalization", async () => {
     const originalTreatment = db.treatmentJobs.find((treatment) => treatment.id === "treatment-job-1");
     if (!originalTreatment) throw new Error("Treatment fixture tidak ditemukan");
@@ -225,8 +295,11 @@ describe("RBAC DOCTOR_ASSISTANT Audit & Integrity Tests", () => {
       "replacement-treatment-test",
       UserRole.DOCTOR,
       gebangBranchId,
-      "doctor-replacement"
+      "doctor-replacement",
+      undefined,
+      { finalPriceSnapshot: 170000, patientApprovalConfirmed: true }
     );
     expect(completed.status).toBe(TreatmentJobStatus.SELESAI);
+    expect(completed.priceSnapshot).toBe(170000);
   });
 });

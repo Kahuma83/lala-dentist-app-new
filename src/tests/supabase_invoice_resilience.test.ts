@@ -166,6 +166,49 @@ describe("Supabase Invoice & Payment Resilience", () => {
     expect((await paymentRepo.getPaymentsByInvoice(inv.id))).toHaveLength(2);
   });
 
+  it("corrects a payment method without changing the successful payment or invoice balance", async () => {
+    const inv = await invoiceRepo.createInvoice({
+      visitId: `visit-payment-method-correction-${Date.now()}`,
+      patientId: "pat-2",
+      branchId: "branch-kampus",
+      items: [{
+        serviceId: "service-restoration",
+        descriptionSnapshot: "Tambal Gigi Komposit",
+        unitPriceSnapshot: 150000,
+        quantity: 1
+      }]
+    });
+    const payment = await paymentRepo.createPayment({
+      invoiceId: inv.id,
+      amount: 150000,
+      paymentMethod: PaymentMethod.CASH,
+      staffId: "staff-1"
+    });
+
+    const corrected = await paymentRepo.correctPaymentMethod(
+      payment.id,
+      PaymentMethod.QRIS,
+      "QRIS-12345",
+      "Salah pilih metode saat input"
+    );
+    const updatedInvoice = await invoiceRepo.getInvoiceById(inv.id);
+
+    expect(corrected.status).toBe("SUCCESS");
+    expect(corrected.paymentMethod).toBe(PaymentMethod.QRIS);
+    expect(corrected.referenceNumber).toBe("QRIS-12345");
+    expect(corrected.previousPaymentMethod).toBe(PaymentMethod.CASH);
+    expect(corrected.methodCorrectionReason).toBe("Salah pilih metode saat input");
+    expect(updatedInvoice?.paidAmount).toBe(150000);
+    expect(updatedInvoice?.outstandingAmount).toBe(0);
+
+    await expect(paymentRepo.correctPaymentMethod(
+      payment.id,
+      PaymentMethod.TRANSFER,
+      undefined,
+      "Metode salah lagi"
+    )).rejects.toThrow("sudah pernah dikoreksi");
+  });
+
   it("should prevent deleting an invoice with payment history", async () => {
     const inv = await invoiceRepo.createInvoice({
       visitId: `visit-protected-invoice-delete-${Date.now()}`,

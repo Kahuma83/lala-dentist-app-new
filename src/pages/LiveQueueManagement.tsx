@@ -255,11 +255,37 @@ export const LiveQueueManagement: React.FC = () => {
 
       setSnapshot(snap);
 
-      const items = snap?.queueItems ?? [];
+      let items = snap?.queueItems ?? [];
+      const scopedDoctorId = docId !== "ALL" ? docId : "";
+      if (scopedDoctorId) {
+        if (!currentUser) {
+          throw new Error("Sesi pengguna tidak tersedia.");
+        }
+        const [doctorItemsResult, branchItemsResult] = await Promise.allSettled([
+          repos.queue.getQueueByDoctor(
+            scopedDoctorId,
+            currentUser.role,
+            currentUser.assignedBranchId,
+            isDoctor ? currentUser.doctorId : scopedDoctorId
+          ),
+          repos.queue.getQueueByBranch(
+            branchId,
+            currentUser.role,
+            currentUser.assignedBranchId,
+            scopedDoctorId
+          )
+        ]);
+        const doctorItems = doctorItemsResult.status === "fulfilled" ? doctorItemsResult.value : [];
+        const branchItems = branchItemsResult.status === "fulfilled" ? branchItemsResult.value : [];
+        items = [...doctorItems, ...branchItems].filter((item, index, allItems) =>
+          allItems.findIndex((candidate) => candidate.id === item.id) === index
+        );
+      }
 
       const queueScopeItems = items.filter((q) => {
         const qDate = getOperationalDateString(q.arrivalAt || q.checkInTime);
         if (qDate !== selectedDate) return false;
+        if (!isBranchMatch(q.branchId, branchId, branches)) return false;
         if (docId !== "ALL" && q.doctorId !== docId) return false;
         return true;
       });
@@ -319,6 +345,32 @@ export const LiveQueueManagement: React.FC = () => {
           return (a.sequenceOrder || 0) - (b.sequenceOrder || 0);
         });
       setQueueItems(serviceOrderedItems);
+
+      const scopedSnapshotItems = queueScopeItems.filter((item) =>
+        item.status === QueueStatus.WAITING ||
+        item.status === QueueStatus.CALLING ||
+        item.status === QueueStatus.IN_PREPARATION ||
+        item.status === QueueStatus.IN_CONSULTATION
+      );
+      setSnapshot({
+        id: `snapshot-${branchId}-${docId}-${selectedDate}`,
+        branchId,
+        doctorId: docId,
+        operationalDate: selectedDate,
+        currentQueue: scopedSnapshotItems.find((item) => item.status === QueueStatus.IN_CONSULTATION)
+          || scopedSnapshotItems.find((item) => item.status === QueueStatus.IN_PREPARATION)
+          || null,
+        waitingQueue: scopedSnapshotItems.filter((item) => item.status === QueueStatus.WAITING),
+        preparationQueue: scopedSnapshotItems.filter((item) => item.status === QueueStatus.IN_PREPARATION),
+        consultationQueue: scopedSnapshotItems.filter((item) => item.status === QueueStatus.IN_CONSULTATION),
+        completedQueue: queueScopeItems.filter((item) => item.status === QueueStatus.COMPLETED),
+        skippedQueue: queueScopeItems.filter((item) => item.status === QueueStatus.SKIPPED),
+        queueItems: queueScopeItems,
+        generatedAt: AppClock.nowISO(),
+        date: selectedDate,
+        activeQueueItems: scopedSnapshotItems,
+        lastUpdated: AppClock.nowISO()
+      });
 
       // Bookings eligible for check-in: matching branch, not cancelled, not already completed or queued
       const eligibleBookings = allBookings.filter((b) => {

@@ -1,4 +1,23 @@
-import { Booking, BookingStatus, PatientVisit, QueueItem, VisitStatus } from "../types/domain";
+import { Booking, BookingStatus, PatientVisit, QueueItem, QueueStatus, VisitStatus } from "../types/domain";
+import { getCheckedInBookingIds } from "./bookingCheckInUtils";
+import { getOperationalDateString } from "./dateUtils";
+
+export function mergeDoctorQueueSources(
+  branchQueueItems: QueueItem[],
+  doctorQueueItems: QueueItem[],
+  branchId: string,
+  doctorId: string,
+  operationalDate: string
+): QueueItem[] {
+  const inScope = [...branchQueueItems, ...doctorQueueItems].filter((item) =>
+    item.branchId === branchId &&
+    item.doctorId === doctorId &&
+    getOperationalDateString(item.arrivalAt || item.checkInTime || item.createdAt) === operationalDate
+  );
+  return inScope.filter((item, index, items) =>
+    items.findIndex((candidate) => candidate.id === item.id) === index
+  );
+}
 
 export function getCompletedDoctorBookings(
   bookings: Booking[],
@@ -6,7 +25,10 @@ export function getCompletedDoctorBookings(
   visits: PatientVisit[]
 ): Booking[] {
   const queueBookingIds = new Set(
-    queueItems.map((item) => item.bookingId).filter((id): id is string => !!id)
+    queueItems
+      .filter((item) => item.status !== QueueStatus.CANCELLED)
+      .map((item) => item.bookingId)
+      .filter((id): id is string => !!id)
   );
   const completedVisitBookingIds = new Set(
     visits
@@ -28,9 +50,7 @@ export function getNotArrivedDoctorBookings(
   queueItems: QueueItem[],
   visits: PatientVisit[]
 ): Booking[] {
-  const queueBookingIds = new Set(
-    queueItems.map((item) => item.bookingId).filter((id): id is string => !!id)
-  );
+  const checkedInBookingIds = getCheckedInBookingIds(queueItems, visits);
   const completedVisitBookingIds = new Set(
     visits
       .filter(
@@ -42,7 +62,7 @@ export function getNotArrivedDoctorBookings(
   return bookings.filter(
     (booking) =>
       booking.status !== BookingStatus.COMPLETED &&
-      !queueBookingIds.has(booking.id) &&
+      !checkedInBookingIds.has(booking.id) &&
       !completedVisitBookingIds.has(booking.id)
   );
 }

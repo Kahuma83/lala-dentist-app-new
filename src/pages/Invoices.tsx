@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useApp } from "../context/AppContext";
 import { useRouter } from "../components/Router";
 import {
@@ -14,7 +14,8 @@ import {
   ClinicBranding,
   TreatmentJob,
   TreatmentJobStatus,
-  PatientProfile
+  PatientProfile,
+  GipalCase
 } from "../types/domain";
 import { DEFAULT_CLINIC_BRANDING } from "../data/mockData";
 import {
@@ -46,17 +47,37 @@ import {
 import { InvoiceDocumentModal } from "../components/documents/InvoiceDocumentModal";
 import { accrueCompensationForPaidInvoice } from "../services/paidInvoiceCompensation";
 import { getTreatmentInvoiceUnitPrice } from "../utils/treatmentPricing";
+import {
+  getGipalPackageInvoicePrices,
+  getGipalInsertionService,
+  isGipalInsertionService,
+  isGipalPrintService
+} from "../utils/gipal";
 
 import { OperationalHubTabs } from "../components/common/OperationalHubTabs";
 import { getInvoiceDoctorName } from "../utils/receiptUtils";
 import { getOperationalDateString, getTodayDateString } from "../utils/dateUtils";
 
-const formatTreatmentCompletionDateTime = (treatment: TreatmentJob): string => {
-  const timestamp = treatment.completedAt || treatment.handedOverAt;
-  if (!timestamp) return "Waktu selesai tidak tercatat";
+const isInvoiceableTreatment = (treatment: TreatmentJob): boolean =>
+  treatment.status === TreatmentJobStatus.SELESAI
+  || treatment.status === TreatmentJobStatus.DISERAHKAN
+  || treatment.status === TreatmentJobStatus.MENUNGGU_LAB;
+
+const isClosedTreatmentPlan = (treatment: TreatmentJob): boolean =>
+  isInvoiceableTreatment(treatment)
+  || treatment.status === TreatmentJobStatus.DIBATALKAN;
+
+const getInvoiceableTreatmentTimestamp = (treatment: TreatmentJob): string | undefined =>
+  treatment.status === TreatmentJobStatus.MENUNGGU_LAB
+    ? treatment.updatedAt || treatment.createdAt
+    : treatment.completedAt || treatment.handedOverAt || treatment.updatedAt || treatment.createdAt;
+
+const formatInvoiceableTreatmentDateTime = (treatment: TreatmentJob): string => {
+  const timestamp = getInvoiceableTreatmentTimestamp(treatment);
+  if (!timestamp) return "Waktu tindakan tidak tercatat";
 
   const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return "Waktu selesai tidak valid";
+  if (Number.isNaN(date.getTime())) return "Waktu tindakan tidak valid";
 
   return `${new Intl.DateTimeFormat("id-ID", {
     timeZone: "Asia/Jakarta",
@@ -80,6 +101,7 @@ export const Invoices: React.FC = () => {
     branchRepo,
     treatmentRepo,
     configRepo,
+    repos,
     accountingRepo,
     accountingPostingService,
     refreshData
@@ -92,6 +114,8 @@ export const Invoices: React.FC = () => {
   const [branches, setBranches] = useState<any[]>([]);
   const [services, setServices] = useState<any[]>([]);
   const [treatments, setTreatments] = useState<TreatmentJob[]>([]);
+  const [gipalCases, setGipalCases] = useState<GipalCase[]>([]);
+  const [gipalCasesLoaded, setGipalCasesLoaded] = useState(false);
   const [branding, setBranding] = useState<ClinicBranding>(DEFAULT_CLINIC_BRANDING);
   const [supportingDataLoading, setSupportingDataLoading] = useState(true);
   const [invoicePageLoading, setInvoicePageLoading] = useState(true);
@@ -150,7 +174,14 @@ export const Invoices: React.FC = () => {
       : "branch-gebang"
   );
   const [formItems, setFormItems] = useState<
-    Array<{ serviceId: string; treatmentJobId?: string; descriptionSnapshot: string; unitPriceSnapshot: number; quantity: number }>
+    Array<{
+      serviceId: string;
+      treatmentJobId?: string;
+      descriptionSnapshot: string;
+      unitPriceSnapshot: number;
+      quantity: number;
+      gipalPrintTreatmentJobId?: string;
+    }>
   >([
     { serviceId: "service-scaling", descriptionSnapshot: "Scaling & Polishing", unitPriceSnapshot: 150000, quantity: 1 }
   ]);
@@ -180,10 +211,11 @@ export const Invoices: React.FC = () => {
         branchRepo.getBranches(),
         configRepo.getServices(),
         configRepo.getClinicBranding(),
-        treatmentRepo.listTreatments(currentUser?.role, currentUser?.branchId)
+        treatmentRepo.listTreatments(currentUser?.role, currentUser?.branchId),
+        repos.lab.getGipalCases(currentUser?.assignedBranchId || currentUser?.branchId)
       ]);
 
-      const [patRes, bRes, sRes, brandRes, trRes] = results;
+      const [patRes, bRes, sRes, brandRes, trRes, gipalRes] = results;
       const loadedPatients = patRes.status === "fulfilled" ? patRes.value : [];
       const loadedTreatments = trRes.status === "fulfilled" ? trRes.value : [];
       if (patRes.status === "fulfilled") setPatients(loadedPatients);
@@ -191,12 +223,16 @@ export const Invoices: React.FC = () => {
       if (sRes.status === "fulfilled") setServices(sRes.value);
       if (brandRes.status === "fulfilled" && brandRes.value) setBranding(brandRes.value);
       if (trRes.status === "fulfilled" && trRes.value) setTreatments(trRes.value);
+      if (gipalRes.status === "fulfilled") {
+        setGipalCases(gipalRes.value);
+        setGipalCasesLoaded(true);
+      } else {
+        setGipalCasesLoaded(false);
+        throw gipalRes.reason;
+      }
 
       const billableVisitIds = Array.from(new Set(loadedTreatments
-        .filter((treatment) =>
-          treatment.status === TreatmentJobStatus.SELESAI
-          || treatment.status === TreatmentJobStatus.DISERAHKAN
-        )
+        .filter(isInvoiceableTreatment)
         .map((treatment) => treatment.visitId)));
       const activeVisitIds = await invoiceRepo.getActiveInvoiceVisitIds(
         billableVisitIds,
@@ -216,22 +252,12 @@ export const Invoices: React.FC = () => {
       const billablePatientIds = Array.from(treatmentGroups.entries())
         .filter(([visitId, visitTreatments]) =>
           !activeVisitIdSet.has(visitId)
-          && visitTreatments.some((treatment) =>
-            treatment.status === TreatmentJobStatus.SELESAI
-            || treatment.status === TreatmentJobStatus.DISERAHKAN
-          )
-          && visitTreatments.every((treatment) =>
-            treatment.status === TreatmentJobStatus.SELESAI
-            || treatment.status === TreatmentJobStatus.DISERAHKAN
-            || treatment.status === TreatmentJobStatus.DIBATALKAN
-          )
+          && visitTreatments.some(isInvoiceableTreatment)
+          && visitTreatments.every(isClosedTreatmentPlan)
         )
         .flatMap(([, visitTreatments]) =>
           visitTreatments
-            .filter((treatment) =>
-              treatment.status === TreatmentJobStatus.SELESAI
-              || treatment.status === TreatmentJobStatus.DISERAHKAN
-            )
+            .filter(isInvoiceableTreatment)
             .map((treatment) => treatment.patientId)
         );
       const missingPatientIds = Array.from(new Set([
@@ -461,6 +487,12 @@ export const Invoices: React.FC = () => {
     return b ? b.name : branchId;
   };
 
+  const gipalInsertionTreatmentIds = useMemo(
+    () => new Set(gipalCases
+      .map((gipalCase) => gipalCase.insertionTreatmentJobId)
+      .filter((id): id is string => Boolean(id))),
+    [gipalCases]
+  );
   const allInvoiceReadyVisits = Array.from(
     treatments.reduce((grouped, treatment) => {
       const current = grouped.get(treatment.visitId) || [];
@@ -468,90 +500,143 @@ export const Invoices: React.FC = () => {
       grouped.set(treatment.visitId, current);
       return grouped;
     }, new Map<string, TreatmentJob[]>()).entries()
-  ).filter(([visitId, visitTreatments]) =>
-    visitTreatments.length > 0
-    && visitTreatments.some((treatment) =>
-      treatment.status === TreatmentJobStatus.SELESAI
-      || treatment.status === TreatmentJobStatus.DISERAHKAN
-    )
-    && visitTreatments.every((treatment) =>
-      treatment.status === TreatmentJobStatus.SELESAI
-      || treatment.status === TreatmentJobStatus.DISERAHKAN
-      || treatment.status === TreatmentJobStatus.DIBATALKAN
-    )
-    && !activeInvoiceVisitIds.has(visitId)
-  );
+  ).flatMap(([visitId, visitTreatments]) => {
+    const billableTreatments = visitTreatments.filter(
+      (treatment) => !gipalInsertionTreatmentIds.has(treatment.id)
+    );
+    if (
+      billableTreatments.length === 0
+      || !billableTreatments.some(isInvoiceableTreatment)
+      || !billableTreatments.every(isClosedTreatmentPlan)
+      || activeInvoiceVisitIds.has(visitId)
+    ) return [];
+    return [[visitId, billableTreatments] as [string, TreatmentJob[]]];
+  });
   const currentMonthStart = `${getTodayDateString().slice(0, 7)}-01`;
   const previousMonthReadyVisits = allInvoiceReadyVisits.filter(([, visitTreatments]) =>
     visitTreatments.some((treatment) =>
-      (treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN)
-      && getOperationalDateString(
-        treatment.completedAt || treatment.handedOverAt || treatment.updatedAt || treatment.createdAt
-      ) < currentMonthStart
+      isInvoiceableTreatment(treatment)
+      && getOperationalDateString(getInvoiceableTreatmentTimestamp(treatment)) < currentMonthStart
     )
   );
   const invoiceReadyVisits = showPreviousMonthReadyVisits
     ? allInvoiceReadyVisits
     : allInvoiceReadyVisits.filter(([, visitTreatments]) =>
       visitTreatments.every((treatment) =>
-        treatment.status !== TreatmentJobStatus.SELESAI
-        && treatment.status !== TreatmentJobStatus.DISERAHKAN
-        || getOperationalDateString(
-          treatment.completedAt || treatment.handedOverAt || treatment.updatedAt || treatment.createdAt
-        ) >= currentMonthStart
+        !isInvoiceableTreatment(treatment)
+        || getOperationalDateString(getInvoiceableTreatmentTimestamp(treatment)) >= currentMonthStart
       )
     );
   const formInvoiceDateMax = treatments
-    .filter((treatment) =>
-      treatment.visitId === formVisitId
-      && (treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN)
-    )
-    .map((treatment) => getOperationalDateString(
-      treatment.completedAt || treatment.handedOverAt || treatment.updatedAt || treatment.createdAt
-    ))
+    .filter((treatment) => treatment.visitId === formVisitId && isInvoiceableTreatment(treatment))
+    .map((treatment) => getOperationalDateString(getInvoiceableTreatmentTimestamp(treatment)))
     .filter(Boolean)
     .sort()
     .at(-1) || getTodayDateString();
 
   const handlePrepareTreatmentInvoice = (visitId: string, visitTreatments: TreatmentJob[]) => {
+    if (!gipalCasesLoaded) {
+      setTreatmentInvoiceError("Data kasus GIPAL belum berhasil dimuat. Muat ulang data sebelum menyiapkan invoice.");
+      return;
+    }
     const isReadyVisit = invoiceReadyVisits.some(([readyVisitId]) => readyVisitId === visitId);
     if (!isReadyVisit || visitTreatments.length === 0) {
-      setTreatmentInvoiceError("Invoice hanya dapat dibuat setelah seluruh tindakan dalam kunjungan selesai.");
+      setTreatmentInvoiceError("Invoice hanya dapat dibuat setelah seluruh tindakan selesai, menunggu lab, atau dibatalkan.");
       return;
     }
 
-    const completedTreatments = visitTreatments.filter((treatment) =>
-      treatment.status === TreatmentJobStatus.SELESAI
-      || treatment.status === TreatmentJobStatus.DISERAHKAN
-    );
-    const items = completedTreatments.map((treatment) => {
+    const invoiceableTreatments = visitTreatments.filter(isInvoiceableTreatment);
+    const gipalPrintItems = invoiceableTreatments.filter((treatment) => {
       const service = services.find((item) => item.id === treatment.serviceId);
-      if (!service) return null;
-      return {
+      return isGipalPrintService(treatment.serviceNameSnapshot || service?.name || "");
+    });
+    const insertionService = gipalPrintItems.length > 0
+      ? getGipalInsertionService(services)
+      : undefined;
+    if (gipalPrintItems.length > 0 && !insertionService) {
+      setTreatmentInvoiceError("Invoice paket GIPAL tidak dapat disiapkan karena layanan Insersi GIPAL belum tersedia di master layanan.");
+      return;
+    }
+
+    const invoiceItems: Array<{
+      serviceId: string;
+      treatmentJobId?: string;
+      descriptionSnapshot: string;
+      unitPriceSnapshot: number;
+      quantity: number;
+      gipalPrintTreatmentJobId?: string;
+    }> = [];
+    const gipalPackagePricesByTreatment = new Map<
+      string,
+      ReturnType<typeof getGipalPackageInvoicePrices>
+    >();
+    for (const treatment of invoiceableTreatments) {
+      const service = services.find((item) => item.id === treatment.serviceId);
+      if (!service) {
+        setTreatmentInvoiceError("Invoice belum dapat disiapkan karena ada layanan tindakan yang tidak ditemukan di katalog. Periksa master layanan terlebih dahulu.");
+        return;
+      }
+
+      const serviceName = treatment.serviceNameSnapshot || service.name;
+      let unitPriceSnapshot = getTreatmentInvoiceUnitPrice(treatment, service);
+      if (isGipalPrintService(serviceName)) {
+        if (!insertionService) {
+          setTreatmentInvoiceError("Invoice paket GIPAL tidak dapat disiapkan karena layanan Insersi GIPAL belum tersedia di master layanan.");
+          return;
+        }
+        const packagePrices = getGipalPackageInvoicePrices(
+          treatment.priceSnapshot,
+          service.basePrice,
+          insertionService.basePrice
+        );
+        gipalPackagePricesByTreatment.set(treatment.id, packagePrices);
+        if (packagePrices.printPrice <= 0) {
+          setTreatmentInvoiceError("Harga final paket GIPAL pada tindakan Cetak harus lebih besar dari Rp0.");
+          return;
+        }
+        unitPriceSnapshot = packagePrices.printPrice;
+      }
+
+      invoiceItems.push({
         serviceId: service.id,
         treatmentJobId: treatment.id,
-        descriptionSnapshot: treatment.serviceNameSnapshot || service.name,
-        unitPriceSnapshot: getTreatmentInvoiceUnitPrice(treatment, service),
+        descriptionSnapshot: serviceName,
+        unitPriceSnapshot,
         quantity: 1
-      };
-    });
-    if (items.some((item) => item === null)) {
-      setTreatmentInvoiceError("Invoice belum dapat disiapkan karena ada layanan tindakan yang tidak ditemukan di katalog. Periksa master layanan terlebih dahulu.");
-      return;
+      });
+    }
+
+    if (gipalPrintItems.length > 0) {
+      if (!insertionService) {
+        setTreatmentInvoiceError("Invoice paket GIPAL tidak dapat disiapkan karena layanan Insersi GIPAL belum tersedia di master layanan.");
+        return;
+      }
+      for (const treatment of gipalPrintItems) {
+        const packagePrices = gipalPackagePricesByTreatment.get(treatment.id);
+        if (!packagePrices) {
+          setTreatmentInvoiceError("Harga paket GIPAL tidak berhasil disiapkan. Muat ulang data sebelum membuat invoice.");
+          return;
+        }
+        invoiceItems.push({
+          serviceId: insertionService.id,
+          descriptionSnapshot: `${insertionService.name} (termasuk paket)`,
+          unitPriceSnapshot: packagePrices.insertionPrice,
+          quantity: 1,
+          gipalPrintTreatmentJobId: treatment.id
+        });
+      }
     }
 
     setTreatmentInvoiceError("");
-    setFormPatientId(completedTreatments[0]?.patientId || "");
-    setFormBranchId(completedTreatments[0]?.branchId || formBranchId);
+    setFormPatientId(invoiceableTreatments[0]?.patientId || "");
+    setFormBranchId(invoiceableTreatments[0]?.branchId || formBranchId);
     setFormVisitId(visitId);
-    const completedDates = completedTreatments
-      .map((treatment) => getOperationalDateString(
-        treatment.completedAt || treatment.handedOverAt || treatment.updatedAt || treatment.createdAt
-      ))
+    const invoiceableDates = invoiceableTreatments
+      .map((treatment) => getOperationalDateString(getInvoiceableTreatmentTimestamp(treatment)))
       .filter(Boolean)
       .sort();
-    setFormInvoiceDate(completedDates.at(-1) || getTodayDateString());
-    setFormItems(items.filter((item): item is NonNullable<typeof item> => item !== null));
+    setFormInvoiceDate(invoiceableDates.at(-1) || getTodayDateString());
+    setFormItems(invoiceItems);
     setFormDiscount(0);
     setFormTax(0);
     setFormError("");
@@ -661,7 +746,7 @@ export const Invoices: React.FC = () => {
     e.preventDefault();
     const readyVisit = invoiceReadyVisits.find(([visitId]) => visitId === formVisitId);
     if (!readyVisit || !formVisitId || readyVisit[1][0]?.patientId !== formPatientId) {
-      setFormError("Kunjungan ini tidak lagi siap ditagihkan. Perbarui data dan pastikan seluruh tindakannya sudah selesai.");
+      setFormError("Kunjungan ini tidak lagi siap ditagihkan. Perbarui data dan pastikan setiap tindakan selesai, menunggu lab, atau dibatalkan.");
       return;
     }
     if (formItems.length === 0) {
@@ -686,6 +771,32 @@ export const Invoices: React.FC = () => {
         currentUser?.role,
         currentUser?.branchId
       );
+      const createdItems = createdInv.items || [];
+
+      const postingWarnings: string[] = [];
+      const gipalPackages = formItems
+        .map((item, index) => ({ item, invoiceItem: createdItems[index] }))
+        .filter((entry) => Boolean(entry.item.gipalPrintTreatmentJobId));
+      for (const { item, invoiceItem } of gipalPackages) {
+        const printInvoiceItemId = createdItems.find(
+          (createdItem) => createdItem.treatmentJobId === item.gipalPrintTreatmentJobId
+        )?.id;
+        if (!item.gipalPrintTreatmentJobId || !invoiceItem?.id || !printInvoiceItemId) {
+          postingWarnings.push("Invoice berhasil dibuat, tetapi data item paket GIPAL tidak lengkap dan kasus belum terhubung.");
+          continue;
+        }
+        try {
+          await repos.lab.createGipalCase({
+            invoiceId: createdInv.id,
+            printTreatmentJobId: item.gipalPrintTreatmentJobId,
+            printInvoiceItemId,
+            insertionInvoiceItemId: invoiceItem.id
+          });
+        } catch (caseError) {
+          const message = caseError instanceof Error ? caseError.message : String(caseError);
+          postingWarnings.push(`Invoice berhasil dibuat, tetapi kasus GIPAL gagal didaftarkan: ${message}`);
+        }
+      }
 
       // Automatic Journal Posting
       try {
@@ -704,17 +815,19 @@ export const Invoices: React.FC = () => {
           createdInv.id,
           invoiceRepo,
           compRepo,
+          treatmentRepo,
           currentUser?.role,
           currentUser?.branchId
         );
         if (accruedCount > 0) {
-          setPaymentPostingWarning(`${accruedCount} akrual kompensasi tindakan otomatis dicatat untuk invoice lunas.`);
+          postingWarnings.push(`${accruedCount} akrual kompensasi tindakan otomatis dicatat untuk invoice lunas.`);
         }
       } catch (accrualErr) {
         const message = accrualErr instanceof Error ? accrualErr.message : String(accrualErr);
-        setPaymentPostingWarning(`Invoice berhasil dibuat, tetapi kompensasi otomatis gagal dicatat: ${message}. Gunakan sinkronisasi kompensasi setelah masalah diperbaiki.`);
+        postingWarnings.push(`Invoice berhasil dibuat, tetapi kompensasi otomatis gagal dicatat: ${message}. Gunakan sinkronisasi kompensasi setelah masalah diperbaiki.`);
       }
 
+      setPaymentPostingWarning(postingWarnings.join(" "));
       setShowCreateModal(false);
       setFormVisitId("");
       await refreshInvoiceData();
@@ -796,6 +909,7 @@ export const Invoices: React.FC = () => {
           selectedInvoice.id,
           invoiceRepo,
           compRepo,
+          treatmentRepo,
           currentUser?.role,
           currentUser?.branchId
         );
@@ -921,9 +1035,9 @@ export const Invoices: React.FC = () => {
       <section className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <h2 className="text-sm font-bold text-amber-900">Tindakan Selesai — Siap Ditagihkan</h2>
+              <h2 className="text-sm font-bold text-amber-900">Tindakan Selesai / Menunggu Lab — Siap Ditagihkan</h2>
               <p className="text-xs text-amber-800 mt-1">
-                Admin dapat membuat invoice untuk tindakan selesai yang menunggu tagihan. Rencana yang dibatalkan tidak ditagihkan.
+                Harga final yang disepakati pasien sebelum status Menunggu Lab menjadi dasar invoice. Admin dapat membuat invoice dan menerima DP selama menunggu hasil lab; rencana yang dibatalkan tidak ditagihkan.
               </p>
             </div>
             {previousMonthReadyVisits.length > 0 && (
@@ -947,7 +1061,7 @@ export const Invoices: React.FC = () => {
             <div className="bg-white border border-amber-100 rounded-lg px-3 py-3 text-xs text-slate-500">
               {allInvoiceReadyVisits.length > 0
                 ? "Tidak ada tindakan bulan ini yang menunggu invoice."
-                : "Belum ada tindakan selesai yang menunggu invoice."}
+                : "Belum ada tindakan selesai atau menunggu lab yang menunggu invoice."}
             </div>
           ) : (
             <div className="space-y-2">
@@ -955,18 +1069,18 @@ export const Invoices: React.FC = () => {
                 <div key={visitId} className="bg-white border border-amber-100 rounded-lg px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="text-xs">
                     <div className="font-semibold text-slate-800">
-                      {getPatientName(visitTreatments.find((treatment) => treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN)?.patientId || "")}
-                      <span className="font-normal text-slate-500"> · {getBranchName(visitTreatments.find((treatment) => treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN)?.branchId || "")}</span>
+                      {getPatientName(visitTreatments.find(isInvoiceableTreatment)?.patientId || "")}
+                      <span className="font-normal text-slate-500"> · {getBranchName(visitTreatments.find(isInvoiceableTreatment)?.branchId || "")}</span>
                     </div>
                     <div className="text-slate-500 mt-0.5">
                       {visitTreatments
-                        .filter((treatment) => treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN)
+                        .filter(isInvoiceableTreatment)
                         .map((treatment) => (
                         <div key={treatment.id} className="mt-1 flex flex-wrap items-center gap-2">
                           <span>
                             {treatment.serviceNameSnapshot}
                             <span className="ml-1 text-[10px] text-slate-500">
-                              · Selesai {formatTreatmentCompletionDateTime(treatment)}
+                              · {treatment.status === TreatmentJobStatus.MENUNGGU_LAB ? "Menunggu lab sejak" : "Selesai"} {formatInvoiceableTreatmentDateTime(treatment)}
                             </span>
                           </span>
                           {(treatment.status === TreatmentJobStatus.SELESAI || treatment.status === TreatmentJobStatus.DISERAHKAN)
@@ -1422,6 +1536,12 @@ export const Invoices: React.FC = () => {
                     Rincian Tindakan & Layanan
                   </label>
                 </div>
+
+                {formItems.some((item) => item.gipalPrintTreatmentJobId) && (
+                  <p className="mb-2 rounded-lg border border-violet-200 bg-violet-50 p-2.5 text-[11px] leading-5 text-violet-900">
+                    Harga paket mengikuti harga final dokter saat Cetak GIPAL. DP dapat dibayar saat Cetak dan sisanya dilunasi saat Insersi melalui invoice yang sama; jangan buat invoice baru. Insersi tidak ditagih ulang. Jaspel dokter Cetak dihitung satu kali setelah kedua tahap selesai dan nota lab tersedia.
+                  </p>
+                )}
 
                 <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                   {formItems.map((item, idx) => (

@@ -497,7 +497,7 @@ function parseSavedAttendance(data: unknown, action: AttendanceAction, branchId:
       : null,
     check_out_correction_reason: typeof row.check_out_correction_reason === "string"
       ? row.check_out_correction_reason
-      : null
+        : null
   };
 }
 
@@ -2355,26 +2355,26 @@ export function AttendancePortal() {
           <div className="medical-services-heading">
             <div><p className="eyebrow">JASA PELAYANAN</p><h2>JAPEL Saya</h2></div>
             <div className="medical-service-controls">
-              <label className="medical-service-month">
-                Bulan
-                <input
-                  aria-label="Pilih bulan jasa medis"
-                  type="month"
-                  value={medicalServiceMonth}
-                  onChange={(event) => {
-                    const nextMonth = event.target.value;
-                    if (nextMonth) {
-                      setMedicalServiceMonth(nextMonth);
-                      setMedicalServiceRows([]);
-                      setMedicalServiceTotalAmount(0);
-                      setMedicalServiceActionCount(0);
-                      setMedicalServiceHasMore(false);
+            <label className="medical-service-month">
+              Bulan
+              <input
+                aria-label="Pilih bulan jasa medis"
+                type="month"
+                value={medicalServiceMonth}
+                onChange={(event) => {
+                  const nextMonth = event.target.value;
+                  if (nextMonth) {
+                    setMedicalServiceMonth(nextMonth);
+                    setMedicalServiceRows([]);
+                    setMedicalServiceTotalAmount(0);
+                    setMedicalServiceActionCount(0);
+                    setMedicalServiceHasMore(false);
                       void handleTabChange("medical-services", scheduleWeekStart, nextMonth, medicalServiceBranchFilter);
-                    }
-                  }}
-                  disabled={isPanelLoading}
-                />
-              </label>
+                  }
+                }}
+                disabled={isPanelLoading}
+              />
+            </label>
               <label className="medical-service-month">
                 Cabang
                 <select

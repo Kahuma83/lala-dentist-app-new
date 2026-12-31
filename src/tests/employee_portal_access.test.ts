@@ -26,13 +26,26 @@ describe("employee portal navigation and row-level access", () => {
     }
     expect(portal).toContain('(id !== "incentives" || staffContext.role === "BRANCH_ADMIN" || staffContext.role === "DOCTOR_ASSISTANT")');
     expect(portal).toContain('.eq("staff_id", staffContext!.staffId)');
-    expect(portal).toContain('"STAFF_VISIT_REFERRAL_RP3000_V1", "ASSISTANT_TREATMENT_BASE_V1"');
+    expect(portal).toContain('"STAFF_VISIT_REFERRAL", "ASSISTANT_TREATMENT", "PERCENTAGE", "FIXED_PER_TREATMENT"');
+    expect(portal).toContain('row.rule_type_snapshot === "STAFF_VISIT_REFERRAL"');
+    expect(portal).toContain('row.rule_type_snapshot === "ASSISTANT_TREATMENT"');
+    expect(portal).toContain('"Insentif tindakan"');
     expect(portal).not.toContain('label: "Profil"');
     expect(portal).toContain('<details className="account-menu">');
     expect(portal).toContain("<Settings aria-hidden=\"true\" />");
     expect(portal).toContain("Profil Saya");
     expect(portal).toContain("Keluar");
     expect(portal).not.toContain("Foto profil hanya terlihat oleh Anda. Maksimal 512 KB.");
+  });
+
+  it("offers a personal booking referral link to branch admins and assistants in the attendance portal", () => {
+    const portal = fs.readFileSync(portalPath, "utf-8");
+    expect(portal).toContain('["BRANCH_ADMIN", "DOCTOR_ASSISTANT"].includes(staffContext.role)');
+    expect(portal).toContain("isValidReferralStaffId(staffContext.staffId)");
+    expect(portal).toContain("https://laladentist.id/?ref=${encodeURIComponent(staffContext.staffId)}");
+    expect(portal).toContain("navigator.clipboard.writeText(referralLink)");
+    expect(portal).toContain('aria-label="Link booking referral"');
+    expect(portal).toContain("Bagikan link booking referral");
   });
 
   it("uses the same blue brand system on login and in the employee portal", () => {

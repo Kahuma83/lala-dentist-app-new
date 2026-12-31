@@ -168,7 +168,7 @@ export const OwnerDailyCashReport: React.FC<OwnerDailyCashReportProps> = ({ bran
   };
 
   return (
-    <section aria-labelledby="owner-daily-cash-title" className="rounded-2xl border border-[#e9e3d4] bg-white p-4 shadow-sm sm:p-5">
+    <section aria-labelledby="owner-daily-cash-title" className="owner-dialog-surface rounded-2xl border border-[#bfd3e4] p-4 shadow-sm sm:p-5">
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#927638]">
@@ -223,31 +223,31 @@ export const OwnerDailyCashReport: React.FC<OwnerDailyCashReportProps> = ({ bran
           {!branchId && (
             <>
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <CashMetric label="Total" value={report.totals.total} tone="text-slate-900" />
-                <CashMetric label="Total QR" value={report.totals.qris} tone="text-emerald-700" />
-                <CashMetric label="Total EDC" value={report.totals.edc} tone="text-violet-700" />
-                <CashMetric label="Total TF" value={report.totals.transfer} tone="text-blue-700" />
-                <CashMetric label="Pengeluaran kas harian" value={report.totals.expenses} tone="text-rose-700" />
-                <CashMetric label="Total Cash" value={report.totals.cash} tone="text-amber-700" />
-                <CashMetric label="Total yang harus dibawa" value={report.totals.amountToBring} tone="text-[#173d35]" prominent />
-                <CashMetric label="Uang keriting hari ini" value={report.totals.roundingToday} tone="text-[#927638]" />
+                <CashMetric label="Total" value={report.totals.total} />
+                <CashMetric label="Total QR" value={report.totals.qris} />
+                <CashMetric label="Total EDC" value={report.totals.edc} />
+                <CashMetric label="Total TF" value={report.totals.transfer} />
+                <CashMetric label="Pengeluaran kas harian" value={report.totals.expenses} />
+                <CashMetric label="Total Cash" value={report.totals.cash} />
+                <CashMetric label="Total yang harus dibawa" value={report.totals.amountToBring} />
+                <CashMetric label="Uang keriting hari ini" value={report.totals.roundingToday} />
               </div>
 
               {report.totals.cashShortfall > 0 && (
                 <div role="alert" className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs leading-5 text-rose-800">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>
-                    Pengeluaran kas harian melebihi uang cash yang diterima sebesar {formatMoney(report.totals.cashShortfall)}. Periksa transaksi cabang sebelum mencatat setoran.
+                    Pengeluaran kas harian melebihi uang cash yang diterima sebesar <strong className="font-bold text-slate-950">{formatMoney(report.totals.cashShortfall)}</strong>. Periksa transaksi cabang sebelum mencatat setoran.
                   </span>
                 </div>
               )}
 
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e8dfc8] bg-[#fcfaf4] px-3.5 py-3">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#dfe5e8] bg-white px-3.5 py-3">
                 <div className="flex items-center gap-2">
                   <Wallet className="h-4 w-4 text-[#927638]" />
                   <div>
                     <p className="text-[11px] font-semibold text-slate-700">Saldo uang keriting terkumpul</p>
-                    <p className="text-sm font-bold text-[#173d35]">
+                    <p className="text-sm font-bold text-[#171a17]">
                       {report.totals.allBranchesConfigured ? formatMoney(report.totals.roundingBalance) : "Belum lengkap"}
                     </p>
                   </div>
@@ -261,7 +261,7 @@ export const OwnerDailyCashReport: React.FC<OwnerDailyCashReportProps> = ({ bran
 
           <div className={`${branchId ? "" : "mt-4"} space-y-3`}>
             {report.branches.map((branch) => (
-              <article key={branch.id} className="rounded-xl border border-slate-200 p-3.5">
+              <article key={branch.id} className="rounded-xl border border-[#dfe5e8] bg-white p-3.5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Banknote className="h-5 w-5 text-[#927638]" />
@@ -277,7 +277,7 @@ export const OwnerDailyCashReport: React.FC<OwnerDailyCashReportProps> = ({ bran
                       <button
                         type="button"
                         onClick={() => openEntry("OPENING_BALANCE", branch)}
-                        className="rounded-lg bg-[#173d35] px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-[#245347]"
+                        className="owner-blue-button rounded-lg px-3.5 py-2.5 text-xs font-semibold text-white"
                       >
                         Atur saldo awal
                       </button>
@@ -425,7 +425,7 @@ export const OwnerDailyCashReport: React.FC<OwnerDailyCashReportProps> = ({ bran
               <button
                 type="submit"
                 disabled={savingEntry}
-                className="rounded-lg bg-[#173d35] px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                className="owner-blue-button rounded-lg px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-50"
               >
                 {savingEntry ? "Menyimpan..." : "Simpan"}
               </button>
@@ -437,15 +437,10 @@ export const OwnerDailyCashReport: React.FC<OwnerDailyCashReportProps> = ({ bran
   );
 };
 
-const CashMetric: React.FC<{ label: string; value: number; tone: string; prominent?: boolean }> = ({
-  label,
-  value,
-  tone,
-  prominent = false
-}) => (
-  <article className={`rounded-xl border p-3 ${prominent ? "border-[#d1bd8c]/60 bg-[#fcfaf4]" : "border-slate-200 bg-white"}`}>
+const CashMetric: React.FC<{ label: string; value: number }> = ({ label, value }) => (
+  <article className="rounded-xl border border-[#dfe5e8] bg-white p-3">
     <p className="text-xs font-medium text-slate-600">{label}</p>
-    <p className={`mt-1 break-words text-base font-bold sm:text-lg ${tone}`}>{formatMoney(value)}</p>
+    <p className="mt-1 break-words text-base font-bold text-[#171a17] sm:text-lg">{formatMoney(value)}</p>
   </article>
 );
 
@@ -454,7 +449,7 @@ const BranchCashMetric: React.FC<{ label: string; value: number | null; unavaila
   value,
   unavailable = false
 }) => (
-  <div className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3">
+  <div className="min-w-0 rounded-xl border border-[#dfe5e8] bg-white p-3">
     <p className="text-xs font-medium leading-5 text-slate-600">{label}</p>
     <p className="mt-1 break-words text-base font-bold leading-6 text-slate-900 sm:text-lg">
       {unavailable || value === null ? "-" : formatMoney(value)}

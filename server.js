@@ -598,6 +598,73 @@ app.post('/api/bookings', async (req, res) => {
     ) {
       return res.status(403).json({ message: 'Akun staf hanya dapat membuat booking pada cabangnya sendiri.' });
     }
+    if (payload.gipal_case_id) {
+      if (!['SUPER_ADMIN', 'BRANCH_ADMIN'].includes(actorAccount.role)) {
+        return res.status(403).json({ message: 'Hanya Admin Cabang atau Super Admin yang dapat menjadwalkan Insersi GIPAL.' });
+      }
+      const { data: gipalCase, error: gipalCaseError } = await supabaseAdmin
+        .from('gipal_cases')
+        .select('id, patient_id, branch_id, invoice_id, print_treatment_job_id, insertion_invoice_item_id, insertion_booking_id, insertion_treatment_job_id')
+        .eq('id', payload.gipal_case_id)
+        .maybeSingle();
+      if (gipalCaseError) {
+        console.error('[server] GIPAL case lookup failed:', gipalCaseError);
+        return res.status(500).json({ message: 'Gagal memeriksa kasus GIPAL yang akan dijadwalkan.' });
+      }
+      if (
+        !gipalCase
+        || String(gipalCase.patient_id) !== String(payload.patient_id)
+        || String(gipalCase.branch_id) !== String(payload.branch_id)
+        || gipalCase.insertion_treatment_job_id
+      ) {
+        return res.status(400).json({ message: 'Kasus GIPAL tidak cocok dengan pasien/cabang atau Insersi sudah tercatat.' });
+      }
+      const { data: invoice, error: invoiceError } = await supabaseAdmin
+        .from('invoices')
+        .select('status')
+        .eq('id', gipalCase.invoice_id)
+        .maybeSingle();
+      if (invoiceError) {
+        console.error('[server] GIPAL package invoice lookup failed:', invoiceError);
+        return res.status(500).json({ message: 'Gagal memeriksa invoice paket GIPAL.' });
+      }
+      if (!invoice || invoice.status === 'CANCELLED') {
+        return res.status(400).json({ message: 'Invoice paket GIPAL tidak aktif.' });
+      }
+      const { data: insertionItem, error: insertionItemError } = await supabaseAdmin
+        .from('invoice_items')
+        .select('service_id')
+        .eq('id', gipalCase.insertion_invoice_item_id)
+        .eq('invoice_id', gipalCase.invoice_id)
+        .maybeSingle();
+      if (insertionItemError) {
+        console.error('[server] GIPAL insertion item lookup failed:', insertionItemError);
+        return res.status(500).json({ message: 'Gagal memeriksa layanan Insersi pada invoice paket.' });
+      }
+      const plannedTreatments = Array.isArray(payload.planned_treatments) ? payload.planned_treatments : [];
+      if (
+        !insertionItem?.service_id
+        || !plannedTreatments.some((treatment) =>
+          String(treatment?.serviceId || treatment?.service_id || '') === String(insertionItem.service_id)
+        )
+      ) {
+        return res.status(400).json({ message: 'Booking harus memuat layanan Insersi GIPAL pada kasus yang dipilih.' });
+      }
+      const { data: labOrder, error: labOrderError } = await supabaseAdmin
+        .from('lab_orders')
+        .select('status, invoice_received_at')
+        .eq('treatment_job_id', gipalCase.print_treatment_job_id)
+        .neq('status', 'CANCELLED')
+        .maybeSingle();
+      if (labOrderError) {
+        console.error('[server] GIPAL lab readiness lookup failed:', labOrderError);
+        return res.status(500).json({ message: 'Gagal memeriksa kesiapan hasil laboratorium GIPAL.' });
+      }
+      if (!labOrder || labOrder.status !== 'RECEIVED' || !labOrder.invoice_received_at) {
+        return res.status(400).json({ message: 'Insersi GIPAL baru dapat dijadwalkan setelah hasil dan nota lab dicatat diterima.' });
+      }
+      payload.service_id = insertionItem.service_id;
+    }
 
     const requestedDateTime = new Date(payload.booking_date_time);
     if (Number.isNaN(requestedDateTime.getTime())) {
