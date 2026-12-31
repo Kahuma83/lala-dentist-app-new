@@ -133,12 +133,12 @@ import {
   ChartOfAccount,
   JournalLine,
   JournalEntry,
-  RecurringExpensePlan,
-  RecurringExpenseType,
-  GeneralLedgerEntry,
   BranchFinanceReviewRequest,
   BranchFinanceReviewRequestStatus,
   CreateBranchFinanceReviewRequestInput,
+  RecurringExpensePlan,
+  RecurringExpenseType,
+  GeneralLedgerEntry,
   Attendance,
   AttendanceStatus,
   AttendanceMethod,
@@ -5176,6 +5176,27 @@ export class MockInvoiceRepository implements InvoiceRepository {
     return db.invoices.map((i: Invoice) => ({ ...i }));
   }
 
+  async getPaidInvoicesUpdatedBetween(
+    startAt: string,
+    endAt: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<Invoice[]> {
+    const invoices = await this.getInvoices(currentUserRole, userBranchId);
+    const startTime = new Date(startAt).getTime();
+    const endTime = new Date(endAt).getTime();
+    if (Number.isNaN(startTime) || Number.isNaN(endTime) || startTime >= endTime) {
+      throw new Error("Rentang waktu invoice untuk sinkronisasi tidak valid.");
+    }
+    return invoices.filter((invoice) => {
+      const updatedAt = new Date(invoice.updatedAt).getTime();
+      return invoice.status === InvoiceStatus.PAID
+        && !Number.isNaN(updatedAt)
+        && updatedAt >= startTime
+        && updatedAt < endTime;
+    });
+  }
+
   async getInvoicePage(
     filters: InvoicePageFilters,
     currentUserRole?: UserRole,
@@ -6215,6 +6236,12 @@ export class MockCompensationRepository implements CompensationRepository {
     return db.accruals.map((a: CompensationAccrual) => ({ ...a }));
   }
 
+  async getCompensationAccrualsForSource(sourceId: string): Promise<CompensationAccrual[]> {
+    return db.accruals
+      .filter((accrual: CompensationAccrual) => accrual.sourceId === sourceId)
+      .map((accrual: CompensationAccrual) => ({ ...accrual }));
+  }
+
   async getIncentiveAdjustments(): Promise<CompensationIncentiveAdjustment[]> {
     return [];
   }
@@ -7021,6 +7048,46 @@ export class MockPayrollRepository implements PayrollRepository {
     payroll.netSalary = 0;
     payroll.updatedAt = AppClock.nowISO();
     return { ...payroll };
+  }
+
+  async cancelApprovedUnpostedPayroll(
+    id: string,
+    reason: string,
+    transferNotMadeConfirmed: boolean,
+    currentUserRole?: UserRole
+  ): Promise<boolean> {
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: hanya Super Admin yang dapat membatalkan payroll APPROVED.");
+    }
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 5 || normalizedReason.length > 500) {
+      throw new Error("Alasan pembatalan harus berisi 5 sampai 500 karakter.");
+    }
+    if (!transferNotMadeConfirmed) {
+      throw new Error("Konfirmasi bahwa gaji belum ditransfer wajib diberikan.");
+    }
+    const payrollIndex = db.payrolls.findIndex((payroll: MonthlyPayroll) => payroll.id === id);
+    if (payrollIndex < 0) throw new Error("Payroll tidak ditemukan atau tidak dapat dibatalkan.");
+    const payroll = db.payrolls[payrollIndex];
+    if (payroll.status !== PayrollStatus.APPROVED) {
+      throw new Error("Hanya payroll APPROVED yang belum dibayar yang dapat dibatalkan.");
+    }
+    if ((db.journals || []).some((journal: JournalEntry) =>
+      journal.sourceType === JournalSourceType.PAYROLL && journal.sourceId === id
+    )) {
+      throw new Error("Payroll memiliki riwayat jurnal dan tidak dapat dibatalkan.");
+    }
+    const payrollItems = (db.payrollItems || []).filter((item: PayrollItem) => item.payrollId === id);
+    db.payrollCancellationAudits.push({
+      payrollId: id,
+      payrollSnapshot: JSON.parse(JSON.stringify(payroll)),
+      payrollItemsSnapshot: JSON.parse(JSON.stringify(payrollItems)),
+      reason: normalizedReason,
+      cancelledAt: AppClock.nowISO()
+    });
+    db.payrollItems = (db.payrollItems || []).filter((item: PayrollItem) => item.payrollId !== id);
+    db.payrolls.splice(payrollIndex, 1);
+    return true;
   }
 
   private async handlePayrollAccounting(payroll: MonthlyPayroll) {
@@ -9834,6 +9901,65 @@ export class MockOvertimeRepository implements OvertimeRepository {
     record.rejectionReason = reason;
     record.updatedAt = AppClock.nowISO();
     record.updatedBy = approverName;
+    return JSON.parse(JSON.stringify(record));
+  }
+
+  async resetAndResubmit(id: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord> {
+    const db = MockDatabase.getInstance();
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: Hanya Super Admin yang dapat membatalkan penolakan lembur.");
+    }
+
+    const record = db.overtimes.find(o => o.id === id);
+    if (!record) {
+      throw new Error("OvertimeRecord tidak ditemukan");
+    }
+    if (record.status !== OvertimeStatus.REJECTED) {
+      throw new Error("Hanya lembur berstatus REJECTED yang dapat dibatalkan dan diajukan ulang.");
+    }
+    if (isStaffOnInternshipAssignment(
+      db.staffInternshipAssignments,
+      record.staffId,
+      record.branchId,
+      record.date
+    )) {
+      throw new Error("Staff yang sedang magang di cabang ini tidak berhak menerima lembur.");
+    }
+
+    const attendance = db.attendances.find(a => a.id === record.attendanceId);
+    if (
+      !attendance ||
+      !attendance.actualCheckOutAt ||
+      !attendance.scheduledEndAt ||
+      attendance.scheduledEndAt === "-"
+    ) {
+      throw new Error("Absensi tidak memiliki jadwal selesai atau check-out aktual untuk menghitung ulang lembur.");
+    }
+
+    const schedEndDate = new Date(toOperationalDateTime(attendance.date, attendance.scheduledEndAt.padStart(5, "0")));
+    const actualEndDate = new Date(attendance.actualCheckOutAt);
+    const overtimeMinutes = Math.max(0, Math.floor((actualEndDate.getTime() - schedEndDate.getTime()) / 60_000));
+    if (overtimeMinutes <= 0) {
+      throw new Error("Tidak ada lembur aktual setelah jadwal/check-out dikoreksi.");
+    }
+
+    record.scheduledEndAt = attendance.scheduledEndAt;
+    record.actualEndAt = attendance.actualCheckOutAt;
+    record.overtimeMinutes = overtimeMinutes;
+    record.overtimeHours = Number((overtimeMinutes / 60).toFixed(2));
+    record.status = OvertimeStatus.SUBMITTED;
+    record.approvedOvertimeMinutes = null;
+    record.isNationalHoliday = false;
+    record.calculationMethod = null;
+    record.hourlyRateSnapshot = null;
+    record.overtimeAmountSnapshot = null;
+    record.approvedBy = null;
+    record.approvedAt = null;
+    record.rejectedBy = null;
+    record.rejectedAt = null;
+    record.rejectionReason = null;
+    record.updatedAt = AppClock.nowISO();
+    record.updatedBy = currentUserRole;
     return JSON.parse(JSON.stringify(record));
   }
 

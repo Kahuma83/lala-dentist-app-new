@@ -12,6 +12,20 @@ export function isActiveQueueStatus(status: QueueItem["status"]): boolean {
   return ACTIVE_QUEUE_STATUSES.has(status);
 }
 
+export function isCompletedQueueVisitWithoutTreatment(
+  queueItems: QueueItem[],
+  treatments: Array<{ visitId: string; status: string }>,
+  visitId: string
+): boolean {
+  const isCompleted = queueItems.some((item) =>
+    item.visitId === visitId && item.status === QueueStatus.COMPLETED
+  );
+  const hasRecordedTreatment = treatments.some((treatment) =>
+    treatment.visitId === visitId && treatment.status !== "DIBATALKAN"
+  );
+  return isCompleted && !hasRecordedTreatment;
+}
+
 export function getVisitStatusForQueueStatus(status: QueueItem["status"]): VisitStatus | null {
   switch (status) {
     case QueueStatus.WAITING:

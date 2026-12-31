@@ -252,10 +252,17 @@ export const AttendanceManager: React.FC = () => {
       showError("Data absensi tidak valid");
       return;
     }
+    if (!targetAttendanceForCheckout) {
+      showError("Data absensi tidak ditemukan.");
+      return;
+    }
 
     try {
       setIsSubmitting(true);
-      if (targetAttendanceForCheckout?.checkOutCorrectionStatus === "PENDING") {
+      if (
+        targetAttendanceForCheckout?.checkOutCorrectionStatus === "PENDING"
+        || (isSuper && !targetAttendanceForCheckout?.actualCheckOutAt)
+      ) {
         if (!isSuper) throw new Error("Hanya Super Admin yang dapat menyetujui koreksi check-out.");
         const checkOutAt = new Date(
           `${targetAttendanceForCheckout.date}T${checkOutForm.checkOutTime}:00+07:00`
@@ -878,8 +885,8 @@ export const AttendanceManager: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING"
-                    ? "Waktu Pulang yang Disetujui (WIB) *"
+                  {targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING" || isSuper
+                    ? "Waktu Pulang Koreksi (WIB) *"
                     : "Waktu Check-Out *"}
                 </label>
                 <input
@@ -941,7 +948,7 @@ export const AttendanceManager: React.FC = () => {
                 >
                   {isSubmitting
                     ? "Menyimpan..."
-                    : targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING"
+                    : targetAttendanceForCheckout.checkOutCorrectionStatus === "PENDING" || isSuper
                     ? "Setujui Koreksi"
                     : "Simpan Check-Out"}
                 </button>

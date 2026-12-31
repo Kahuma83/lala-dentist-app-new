@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { useApp } from "../context/AppContext";
 import { useRouter } from "../components/Router";
 import { isBranchMatch } from "../utils/branchUtils";
+import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
 import { supabase } from "../lib/supabase";
 import {
   TreatmentJob,
@@ -36,15 +37,15 @@ import {
   Sparkles,
   ChevronRight,
   PackageMinus,
-  Pencil
+  Pencil,
+  FlaskConical
 } from "lucide-react";
 import { TreatmentPicker } from "../components/TreatmentPicker";
 import { OperationalHubTabs } from "../components/common/OperationalHubTabs";
 import { getActiveDoctorsForSchedule } from "../utils/doctorScheduleUtils";
 import { getOperationalDateString } from "../utils/dateUtils";
 import { getPatientMedicalRecordNumber } from "../utils/rmUtils";
-import { isActiveQueueStatus } from "../utils/bookingQueueGuards";
-import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
+import { isActiveQueueStatus, isCompletedQueueVisitWithoutTreatment } from "../utils/bookingQueueGuards";
 import { isGipalInsertionService, isGipalPrintService } from "../utils/gipal";
 import {
   getVisitAssistantCandidates,
@@ -249,6 +250,17 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   const getTreatmentDoctorId = (serviceId: string) =>
     treatmentDoctorIds[serviceId] || selectedDoctorId;
 
+  const canMarkTreatmentWaitingForLab = (treatment: TreatmentJob) => {
+    const service = services.find((item) => item.id === treatment.serviceId);
+    return Boolean(
+      service
+      && isLabOrderCandidateService(service)
+      && treatment.status !== TreatmentJobStatus.MENUNGGU_LAB
+      && treatment.status !== TreatmentJobStatus.DIBATALKAN
+      && !labOrders.some((order) => order.treatmentJobId === treatment.id)
+    );
+  };
+
   const treatmentRepo = repos.treatment;
   const visitRepo = repos.visit;
   const activityRepo = repos.treatmentActivity;
@@ -426,7 +438,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       }
 
       const branchId = currentUser.assignedBranchId || "branch-gebang";
-      const [trList, docList, queueList, externalDoctorResult, picStaffList] = await Promise.all([
+      const [trList, docList, queueList, externalDoctorResult, picStaffList, labOrderList] = await Promise.all([
         treatmentRepo.listTreatments(
           currentUser.role,
           currentUser.assignedBranchId,
@@ -448,15 +460,14 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
           : Promise.resolve({ data: [], error: null }),
         (currentUser.role === UserRole.DOCTOR || currentUser.role === UserRole.SUPER_ADMIN)
           ? repos.staff.getTreatmentPicStaffCandidates()
-          : Promise.resolve<TreatmentPicStaffCandidate[]>([])
+          : Promise.resolve<TreatmentPicStaffCandidate[]>([]),
+        currentUser.role === UserRole.SUPER_ADMIN
+          ? repos.lab.getLabOrders()
+          : repos.lab.getLabOrders(branchId)
       ]);
       if (externalDoctorResult.error) {
         throw new Error(`Gagal memuat dokter eksternal: ${externalDoctorResult.error.message}`);
       }
-      const labOrderList = currentUser.role === UserRole.BRANCH_ADMIN
-        || currentUser.role === UserRole.DOCTOR_ASSISTANT
-        ? await repos.lab.getLabOrders(branchId)
-        : await repos.lab.getLabOrders();
       const vList = currentUser.role === UserRole.DOCTOR
         ? await visitRepo.getVisitsByIds([...new Set([
             ...queueList.map((item) => item.visitId),
@@ -553,7 +564,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       return;
     }
     if (!patientApprovalConfirmed) {
-      setError("Catat persetujuan pasien atas rencana tindakan dan estimasi biaya sebelum menyimpan.");
+      setError("Catat persetujuan pasien atas rencana tindakan dan harga sebelum menyimpan.");
       return;
     }
     const visitBooking = bookings.find((booking) => booking.id === selectedVisit?.bookingId);
@@ -639,7 +650,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       setSuccessMsg(
         isAdditionalTreatmentForRevision
           ? `${createdTreatments.length} tindakan tambahan tersimpan sebagai BELUM DIMULAI. Mulai setelah persetujuan pasien; invoice menunggu tindakan ini selesai atau dibatalkan.`
-          : `${createdTreatments.length} rencana tindakan tersimpan. Mulai tindakan setelah pasien menyetujui rencana dan estimasi biaya; harga final dicatat saat tindakan diselesaikan.`
+            : `${createdTreatments.length} rencana tindakan tersimpan. Mulai tindakan setelah pasien menyetujui rencana dan estimasi biaya; harga final dicatat saat tindakan diselesaikan.`
       );
       setIsCreateOpen(false);
       setLockedVisitId(null);
@@ -837,7 +848,8 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
         const freshQueueItems = await repos.queue.getQueueByBranch(
           cancelledTreatment.branchId,
           currentUser.role,
-          currentUser.assignedBranchId
+          currentUser.assignedBranchId,
+          currentUser.role === UserRole.DOCTOR ? currentUser.doctorId : null
         );
         const visitQueue = freshQueueItems.find((item) =>
           item.visitId === cancelledTreatment.visitId
@@ -1052,7 +1064,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
           actorNameSnapshot: currentUser?.name || "User Klinik",
           notes: finalPriceSnapshot === undefined
             ? "Menyelesaikan tindakan medis"
-            : "Menyelesaikan tindakan medis dan mencatat harga final"
+            : "Menyelesaikan tindakan dokter eksternal dan mencatat harga final"
         },
         finalPriceSnapshot === undefined
           ? undefined
@@ -1478,7 +1490,12 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
         .map((treatment) => treatment.visitId))
     : new Set<string>();
   const eligibleVisits = visits.filter((visit) =>
-    activeQueueVisitIds.has(visit.id) || revisionVisitIds.has(visit.id)
+    activeQueueVisitIds.has(visit.id)
+    || revisionVisitIds.has(visit.id)
+    || (
+      isCompletedQueueVisitWithoutTreatment(queueItems, treatments, visit.id)
+      && getVisitPlannedTreatments(visit).length > 0
+    )
   );
   const selectedVisit = eligibleVisits.find((visit) => visit.id === selectedVisitId);
   const selectedVisitPlannedTreatments = selectedVisit ? getVisitPlannedTreatments(selectedVisit) : [];
@@ -2222,6 +2239,22 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                                   )}
                                 </div>
                                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                                  {canMarkTreatmentWaitingForLab(treatment) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setError(null);
+                                        setWaitingLabFinalPrice(String(treatment.priceSnapshot ?? ""));
+                                        setWaitingLabPatientApprovalConfirmed(false);
+                                        setTreatmentAwaitingLab(treatment);
+                                      }}
+                                      disabled={submitting || processingVisitId === treatment.visitId}
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-[10px] font-semibold text-violet-800 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                    >
+                                      <FlaskConical className="h-3.5 w-3.5" />
+                                      Tandai Menunggu Lab
+                                    </button>
+                                  )}
                                   {canReviseTreatment(treatment) && (
                                     <button
                                       type="button"
@@ -2356,7 +2389,20 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                     setPlanAwaitingCompletion(null);
                     setFinalPricePatientApprovalConfirmed(false);
                   }}
-                  disabled={confirmingWorkflowAction}
+                  disabled={confirmingWorkflowAction || Boolean(planAwaitingCompletion && (
+                    (planAwaitingCompletion.treatments.some((treatment) =>
+                      canCompleteNow(treatment)
+                      && canRecordFinalTreatmentPrice(treatment)
+                    ) && !finalPricePatientApprovalConfirmed)
+                    || planAwaitingCompletion.treatments.some((treatment) =>
+                      canCompleteNow(treatment)
+                      && canRecordFinalTreatmentPrice(treatment)
+                      && (finalTreatmentPrices[treatment.id]?.trim() === ""
+                        || !Number.isSafeInteger(Number(finalTreatmentPrices[treatment.id]))
+                        || Number(finalTreatmentPrices[treatment.id]) < 0
+                        || Number(finalTreatmentPrices[treatment.id]) > Number.MAX_SAFE_INTEGER)
+                    )
+                  ))}
                   className="rounded-lg border border-[#e5d7b8] bg-white px-4 py-2 text-xs font-semibold text-[#735b20] transition hover:bg-[#faf6ec] disabled:opacity-50"
                 >
                   Batal
@@ -2395,7 +2441,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
                         canCompleteNow(treatment)
                         && canRecordFinalTreatmentPrice(treatment)
                       )
-                        ? "Catat Harga & Selesaikan"
+                        ? "Catat Harga Final & Selesaikan"
                         : "Selesaikan Tindakan"
                       : "Ya, Akhiri Pemeriksaan"}
                 </button>

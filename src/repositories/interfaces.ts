@@ -1066,6 +1066,12 @@ export interface InvoicePage {
 
 export interface InvoiceRepository {
   getInvoices(currentUserRole?: UserRole, userBranchId?: string | null): Promise<Invoice[]>;
+  getPaidInvoicesUpdatedBetween(
+    startAt: string,
+    endAt: string,
+    currentUserRole?: UserRole,
+    userBranchId?: string | null
+  ): Promise<Invoice[]>;
   getInvoicePage(
     filters: InvoicePageFilters,
     currentUserRole?: UserRole,
@@ -1170,6 +1176,7 @@ export interface CompensationRepository {
     updates: Partial<Omit<StaffCompensationRule, "id" | "createdAt" | "updatedAt">>
   ): Promise<StaffCompensationRule>;
   getCompensationAccruals(staffId?: string): Promise<CompensationAccrual[]>;
+  getCompensationAccrualsForSource(sourceId: string): Promise<CompensationAccrual[]>;
   getIncentiveAdjustments(): Promise<CompensationIncentiveAdjustment[]>;
   getReferralIncentiveRates(): Promise<ReferralIncentiveRate[]>;
   saveReferralIncentiveRate(
@@ -1210,6 +1217,12 @@ export interface PayrollRepository {
     status: PayrollStatus
   ): Promise<MonthlyPayroll>;
   reopenReviewedPayrollForCorrection(id: string, currentUserRole?: UserRole): Promise<MonthlyPayroll>;
+  cancelApprovedUnpostedPayroll(
+    id: string,
+    reason: string,
+    transferNotMadeConfirmed: boolean,
+    currentUserRole?: UserRole
+  ): Promise<boolean>;
   deletePayroll(id: string, currentUserRole?: UserRole): Promise<boolean>;
 }
 
@@ -1535,6 +1548,7 @@ export interface OvertimeRepository {
   list(currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord[]>;
   detectFromAttendance(attendanceId: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord | null>;
   submit(id: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord>;
+  resetAndResubmit(id: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord>;
   approve(
     id: string,
     approverName: string,

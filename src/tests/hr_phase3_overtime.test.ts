@@ -295,6 +295,36 @@ describe("HR-3: Overtime Engine & Approval - Comprehensive Test Suite", () => {
     expect(ot.rejectionReason).toBe("Unscheduled overtime");
   });
 
+  it("allows Super Admin to cancel rejection and re-submit recalculated overtime", async () => {
+    AppClock.setFixedTime("2026-10-06T08:00:00Z");
+    const att = await attendanceRepo.checkIn({
+      staffId: "staff-ast-clary",
+      branchId: "branch-gebang",
+      date: "2026-10-06",
+      scheduledStartAt: "08:00",
+      scheduledEndAt: "16:00",
+      actorRole: UserRole.SUPER_ADMIN
+    });
+    AppClock.setFixedTime("2026-10-06T10:00:00Z");
+    await attendanceRepo.checkOut({
+      attendanceId: att.id,
+      actorRole: UserRole.SUPER_ADMIN
+    });
+
+    let ot = await overtimeRepo.detectFromAttendance(att.id, UserRole.SUPER_ADMIN);
+    ot = await overtimeRepo.submit(ot!.id, UserRole.SUPER_ADMIN);
+    ot = await overtimeRepo.reject(ot.id, "Super Admin", "Jadwal harus dikoreksi", UserRole.SUPER_ADMIN);
+
+    const attendanceRecord = db.attendances.find(a => a.id === att.id)!;
+    attendanceRecord.actualCheckOutAt = "2026-10-06T18:00:00+07:00";
+
+    ot = await overtimeRepo.resetAndResubmit(ot.id, UserRole.SUPER_ADMIN);
+    expect(ot.status).toBe(OvertimeStatus.SUBMITTED);
+    expect(ot.overtimeMinutes).toBe(120);
+    expect(ot.approvedOvertimeMinutes).toBeNull();
+    expect(ot.rejectedBy).toBeNull();
+  });
+
   it("10. Prevents direct approval of DETECTED records without submission", async () => {
     AppClock.setFixedTime("2026-09-30T08:00:00Z");
     const att = await attendanceRepo.checkIn({
