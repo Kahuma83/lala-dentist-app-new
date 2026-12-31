@@ -37,15 +37,15 @@ import {
   Sparkles,
   ChevronRight,
   PackageMinus,
-  Pencil
+  Pencil,
+  FlaskConical
 } from "lucide-react";
 import { TreatmentPicker } from "../components/TreatmentPicker";
 import { OperationalHubTabs } from "../components/common/OperationalHubTabs";
 import { getActiveDoctorsForSchedule } from "../utils/doctorScheduleUtils";
 import { getOperationalDateString } from "../utils/dateUtils";
 import { getPatientMedicalRecordNumber } from "../utils/rmUtils";
-import { isActiveQueueStatus } from "../utils/bookingQueueGuards";
-import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
+import { isActiveQueueStatus, isCompletedQueueVisitWithoutTreatment } from "../utils/bookingQueueGuards";
 import { isGipalInsertionService, isGipalPrintService } from "../utils/gipal";
 import {
   getVisitAssistantCandidates,
@@ -249,6 +249,17 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
 
   const getTreatmentDoctorId = (serviceId: string) =>
     treatmentDoctorIds[serviceId] || selectedDoctorId;
+
+  const canMarkTreatmentWaitingForLab = (treatment: TreatmentJob) => {
+    const service = services.find((item) => item.id === treatment.serviceId);
+    return Boolean(
+      service
+      && isLabOrderCandidateService(service)
+      && treatment.status !== TreatmentJobStatus.MENUNGGU_LAB
+      && treatment.status !== TreatmentJobStatus.DIBATALKAN
+      && !labOrders.some((order) => order.treatmentJobId === treatment.id)
+    );
+  };
 
   const treatmentRepo = repos.treatment;
   const visitRepo = repos.visit;
@@ -457,10 +468,6 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       if (externalDoctorResult.error) {
         throw new Error(`Gagal memuat dokter eksternal: ${externalDoctorResult.error.message}`);
       }
-      const labOrderList = currentUser.role === UserRole.BRANCH_ADMIN
-        || currentUser.role === UserRole.DOCTOR_ASSISTANT
-        ? await repos.lab.getLabOrders(branchId)
-        : await repos.lab.getLabOrders();
       const vList = currentUser.role === UserRole.DOCTOR
         ? await visitRepo.getVisitsByIds([...new Set([
             ...queueList.map((item) => item.visitId),

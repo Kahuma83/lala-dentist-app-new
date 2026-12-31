@@ -141,9 +141,6 @@ import {
   RecurringExpenseType,
   NormalBalance,
   GeneralLedgerEntry,
-  BranchFinanceReviewRequest,
-  BranchFinanceReviewRequestStatus,
-  CreateBranchFinanceReviewRequestInput,
   BalanceSheetReport,
   IncomeStatementReport,
   TrialBalanceReport
@@ -8602,6 +8599,18 @@ export class SupabaseCompensationRepository implements CompensationRepository {
       .from("compensation_accruals")
       .select("*")
       .in("staff_id", [...candidateIds])
+      .order("accrued_at", { ascending: false });
+    if (error) return handleSupabaseReadError("compensation_accruals", error, []);
+    return (data || []).map((row: any) => this.mapCompensationAccrualFromDb(row));
+  }
+
+  async getCompensationAccrualsForSource(sourceId: string): Promise<CompensationAccrual[]> {
+    ensureSupabaseConnected();
+    if (!sourceId) return [];
+    const { data, error } = await supabase
+      .from("compensation_accruals")
+      .select("*")
+      .eq("source_id", sourceId)
       .order("accrued_at", { ascending: false });
     if (error) return handleSupabaseReadError("compensation_accruals", error, []);
     return (data || []).map((row: any) => this.mapCompensationAccrualFromDb(row));

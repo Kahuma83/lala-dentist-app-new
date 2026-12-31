@@ -139,9 +139,6 @@ import {
   RecurringExpensePlan,
   RecurringExpenseType,
   GeneralLedgerEntry,
-  BranchFinanceReviewRequest,
-  BranchFinanceReviewRequestStatus,
-  CreateBranchFinanceReviewRequestInput,
   Attendance,
   AttendanceStatus,
   AttendanceMethod,
@@ -184,7 +181,6 @@ import { isBranchMatch } from "../utils/branchUtils";
 import { allocateInvoiceNetToLines } from "../utils/invoiceLineAllocation";
 import { hasMockRecordedTreatmentInventoryUsage } from "../services/inventoryService";
 import { normalizeReferralServiceName } from "../utils/referralIncentives";
-import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
 
 const db = MockDatabase.getInstance();
 

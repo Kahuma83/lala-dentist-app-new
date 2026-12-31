@@ -3670,6 +3670,7 @@ export class MockDatabase {
   accruals: CompensationAccrual[] = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_ACCRUALS)) : [];
   payrolls = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_PAYROLLS)) : [];
   payrollItems = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_PAYROLL_ITEMS)) : [];
+  payrollCancellationAudits: any[] = [];
   accounts = JSON.parse(JSON.stringify(MOCK_CHART_OF_ACCOUNTS));
   journals = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_JOURNAL_ENTRIES)) : [];
   branchFinanceReviewRequests: BranchFinanceReviewRequest[] = [];
