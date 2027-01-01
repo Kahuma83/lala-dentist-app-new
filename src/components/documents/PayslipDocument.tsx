@@ -13,6 +13,7 @@ import {
   formatIndoDate,
   numberToTerbilang
 } from "../../utils/documentUtils";
+import { PayrollSummaryRow, summarizePayrollItems } from "../../utils/payrollSummary";
 import { CheckCircle2, Building2, CreditCard, User, ShieldCheck } from "lucide-react";
 
 interface PayslipDocumentProps {
@@ -75,6 +76,24 @@ export const PayslipDocument: React.FC<PayslipDocumentProps> = ({
   const totalDeductionsCalculated = deductions.length > 0
     ? deductions.reduce((acc, curr) => acc + (curr.amountSnapshot || 0), 0)
     : payroll.totalDeductions;
+
+  const summaryRows: PayrollSummaryRow[] = earnings.length > 0
+    ? summarizePayrollItems([...earnings, ...deductions], Boolean(doctor))
+    : [
+        ...(payroll.baseSalary > 0
+          ? [{ label: "Gaji Pokok", type: "EARNING" as const, amount: payroll.baseSalary }]
+          : []),
+        ...(payroll.totalCompensation > 0
+          ? [{
+              label: doctor ? "Jaspel / Insentif Tindakan" : "Insentif",
+              type: "EARNING" as const,
+              amount: payroll.totalCompensation
+            }]
+          : []),
+        ...(payroll.totalDeductions > 0
+          ? [{ label: "Potongan Lainnya", type: "DEDUCTION" as const, amount: payroll.totalDeductions }]
+          : [])
+      ];
 
   const isPaid = payroll.status === "PAID";
 
@@ -165,86 +184,29 @@ export const PayslipDocument: React.FC<PayslipDocumentProps> = ({
         </div>
       </div>
 
-      {/* 3. Breakdown Table */}
+      {/* 3. Payroll Summary */}
       <div className="border border-slate-200 rounded-lg overflow-hidden mb-5">
         <table className="w-full text-xs text-left">
           <thead className="bg-slate-100/90 text-slate-700 font-bold border-b border-slate-200">
             <tr>
               <th className="py-2.5 px-3.5 w-10 text-center">No</th>
-              <th className="py-2.5 px-3">Deskripsi Komponen Penghasilan & Komisi</th>
-              <th className="py-2.5 px-3 text-center w-28">Kategori</th>
+              <th className="py-2.5 px-3">Ringkasan Komponen</th>
               <th className="py-2.5 px-3.5 text-right w-36">Jumlah (Rp)</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {earnings.length > 0 ? (
-              earnings.map((item, idx) => (
-                <tr key={item.id || idx} className="hover:bg-slate-50/50">
-                  <td className="py-2 px-3.5 text-center text-slate-400">{idx + 1}</td>
-                  <td className="py-2 px-3 font-medium text-slate-800">
-                    {item.descriptionSnapshot}
-                  </td>
-                  <td className="py-2 px-3 text-center">
-                    <span className="inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/50">
-                      Penghasilan
-                    </span>
-                  </td>
-                  <td className="py-2 px-3.5 text-right font-mono font-semibold text-slate-900">
-                    {formatRupiah(item.amountSnapshot)}
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <>
-                <tr>
-                  <td className="py-2 px-3.5 text-center text-slate-400">1</td>
-                  <td className="py-2 px-3 font-medium text-slate-800">
-                    Gaji Pokok / Uang Duduk {periodString}
-                  </td>
-                  <td className="py-2 px-3 text-center">
-                    <span className="inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/50">
-                      Gaji Pokok
-                    </span>
-                  </td>
-                  <td className="py-2 px-3.5 text-right font-mono font-semibold text-slate-900">
-                    {formatRupiah(payroll.baseSalary)}
-                  </td>
-                </tr>
-                {payroll.totalCompensation > 0 && (
-                  <tr>
-                    <td className="py-2 px-3.5 text-center text-slate-400">2</td>
-                    <td className="py-2 px-3 font-medium text-slate-800">
-                      Akrual Komisi Pelayanan Medis / Asistensi Pasien
-                    </td>
-                    <td className="py-2 px-3 text-center">
-                      <span className="inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200/50">
-                        Komisi Medis
-                      </span>
-                    </td>
-                    <td className="py-2 px-3.5 text-right font-mono font-semibold text-slate-900">
-                      {formatRupiah(payroll.totalCompensation)}
-                    </td>
-                  </tr>
-                )}
-              </>
-            )}
-
-            {/* Deductions if any */}
-            {deductions.map((item, idx) => (
-              <tr key={item.id || `ded-${idx}`} className="bg-rose-50/20">
-                <td className="py-2 px-3.5 text-center text-slate-400">
-                  {earnings.length + idx + 1}
+            {summaryRows.map((row, idx) => (
+              <tr
+                key={`${row.type}-${row.label}`}
+                className={row.type === "DEDUCTION" ? "bg-rose-50/20" : "hover:bg-slate-50/50"}
+              >
+                <td className="py-2 px-3.5 text-center text-slate-400">{idx + 1}</td>
+                <td className={`py-2 px-3 font-medium ${row.type === "DEDUCTION" ? "text-rose-900" : "text-slate-800"}`}>
+                  {row.label}
                 </td>
-                <td className="py-2 px-3 font-medium text-rose-900">
-                  {item.descriptionSnapshot}
-                </td>
-                <td className="py-2 px-3 text-center">
-                  <span className="inline-block px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200/50">
-                    Potongan
-                  </span>
-                </td>
-                <td className="py-2 px-3.5 text-right font-mono font-semibold text-rose-700">
-                  - {formatRupiah(item.amountSnapshot)}
+                <td className={`py-2 px-3.5 text-right font-mono font-semibold ${row.type === "DEDUCTION" ? "text-rose-700" : "text-slate-900"}`}>
+                  {row.type === "DEDUCTION" ? "- " : ""}
+                  {formatRupiah(row.amount)}
                 </td>
               </tr>
             ))}

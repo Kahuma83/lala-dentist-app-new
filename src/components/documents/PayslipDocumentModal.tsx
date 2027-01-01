@@ -70,6 +70,7 @@ export const PayslipDocumentModal: React.FC<PayslipDocumentModalProps> = ({
   if (!isOpen || !payroll) return null;
 
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [showWaCustomizer, setShowWaCustomizer] = useState(false);
 
@@ -124,16 +125,26 @@ export const PayslipDocumentModal: React.FC<PayslipDocumentModalProps> = ({
   };
 
   const handleDownloadPdf = async () => {
+    setPdfError(null);
+    const el = document.getElementById("payslip-printable-document");
+    if (!el) {
+      setPdfError("Konten slip tidak ditemukan. Tutup lalu buka kembali slip gaji.");
+      return;
+    }
+
     try {
       setIsGeneratingPdf(true);
-      const safeName = recipientName.replace(/[^a-zA-Z0-9]/g, "_");
-      const fileName = `Slip_Gaji_${safeName}_${payroll.month}_${payroll.year}.pdf`;
-      const el = document.getElementById("payslip-printable-document");
-      if (el) {
-        await generatePdfFromElement(el, { fileName });
-      }
+      const safeName = recipientName
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-zA-Z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "") || "Pegawai";
+      const safePeriod = periodName.replace(/[^a-zA-Z0-9]+/g, "_");
+      const fileName = `Slip_Gaji_${safeName}_${safePeriod}.pdf`;
+      await generatePdfFromElement(el, { fileName });
     } catch (e) {
       console.error("PDF generation failed:", e);
+      setPdfError(e instanceof Error ? e.message : "PDF gagal dibuat. Silakan coba lagi.");
     } finally {
       setIsGeneratingPdf(false);
     }
@@ -336,6 +347,12 @@ export const PayslipDocumentModal: React.FC<PayslipDocumentModalProps> = ({
             </button>
           </div>
         </div>
+
+        {pdfError && (
+          <p role="alert" className="bg-rose-50 px-4 py-2 text-xs font-medium text-rose-700 border-b border-rose-200">
+            {pdfError}
+          </p>
+        )}
 
         {/* WhatsApp Preview & Customizer Accordion */}
         {showWaCustomizer && (
