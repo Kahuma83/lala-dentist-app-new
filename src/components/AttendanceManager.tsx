@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { AppClock } from "../utils/clock";
 import { formatAttendanceTime } from "../utils/dateUtils";
+import { AttendancePeriod, getAttendanceDateRange } from "../utils/attendanceDateRange";
 
 export const AttendanceManager: React.FC = () => {
   const {
@@ -46,10 +47,15 @@ export const AttendanceManager: React.FC = () => {
   // Filter States
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedBranch, setSelectedBranch] = useState<string>(userBranchId || "ALL");
-  const [selectedDate, setSelectedDate] = useState<string>("");
+  const [attendancePeriod, setAttendancePeriod] = useState<AttendancePeriod>("DAY");
+  const [selectedDate, setSelectedDate] = useState<string>(AppClock.todayDateString());
   const [selectedStatus, setSelectedStatus] = useState<string>("ALL");
   const [attendanceRows, setAttendanceRows] = useState(attendances);
   const [isLoadingRecords, setIsLoadingRecords] = useState(false);
+  const selectedDateRange = useMemo(
+    () => getAttendanceDateRange(selectedDate, attendancePeriod),
+    [selectedDate, attendancePeriod]
+  );
 
   // Feedback notifications
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -110,8 +116,8 @@ export const AttendanceManager: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!selectedDate) {
-      setAttendanceRows(attendances);
+    if (!selectedDateRange) {
+      setAttendanceRows([]);
       setIsLoadingRecords(false);
       return;
     }
@@ -120,7 +126,7 @@ export const AttendanceManager: React.FC = () => {
     setIsLoadingRecords(true);
     attendanceRepo.list(
       {
-        date: selectedDate,
+        dateRange: selectedDateRange,
         branchId: selectedBranch === "ALL" ? undefined : selectedBranch
       },
       currentUser?.role,
@@ -143,7 +149,7 @@ export const AttendanceManager: React.FC = () => {
     currentUser?.role,
     currentUser?.staffId,
     selectedBranch,
-    selectedDate,
+    selectedDateRange,
     userBranchId
   ]);
 
@@ -173,8 +179,10 @@ export const AttendanceManager: React.FC = () => {
     }
 
     // Date filter
-    if (selectedDate) {
-      items = items.filter((a) => a.date === selectedDate);
+    if (selectedDateRange) {
+      items = items.filter((a) =>
+        a.date >= selectedDateRange.startDate && a.date <= selectedDateRange.endDate
+      );
     }
 
     // Status filter
@@ -198,7 +206,7 @@ export const AttendanceManager: React.FC = () => {
       if (dateCmp !== 0) return dateCmp;
       return (b.actualCheckInAt || "").localeCompare(a.actualCheckInAt || "");
     });
-  }, [attendanceRows, isBranchAdmin, userBranchId, selectedBranch, isDoctor, currentUser, selectedDate, selectedStatus, searchQuery, staff]);
+  }, [attendanceRows, isBranchAdmin, userBranchId, selectedBranch, isDoctor, currentUser, selectedDateRange, selectedStatus, searchQuery, staff]);
 
   // Handlers
   const handleCheckInSubmit = async (e: React.FormEvent) => {
@@ -452,23 +460,31 @@ export const AttendanceManager: React.FC = () => {
             </div>
           )}
 
-          {/* Date Filter */}
-          <div className="flex items-center gap-1">
+          {/* Attendance Period Filter */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              value={attendancePeriod}
+              onChange={(e) => setAttendancePeriod(e.target.value as AttendancePeriod)}
+              className="text-xs border border-slate-200 rounded-lg px-2.5 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+              id="att-period-select"
+              aria-label="Rentang waktu absensi"
+            >
+              <option value="DAY">Harian</option>
+              <option value="WEEK">Mingguan</option>
+              <option value="MONTH">Bulanan</option>
+            </select>
             <input
               type="date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
               className="text-xs border border-slate-200 rounded-lg px-2.5 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
               id="att-date-input"
+              aria-label="Tanggal acuan absensi"
             />
-            {selectedDate && (
-              <button
-                onClick={() => setSelectedDate("")}
-                className="text-slate-400 hover:text-slate-600 p-1 text-xs"
-                title="Reset Tanggal"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            {attendancePeriod !== "DAY" && selectedDateRange && (
+              <span className="text-[10px] text-slate-500 whitespace-nowrap">
+                {selectedDateRange.startDate} – {selectedDateRange.endDate}
+              </span>
             )}
           </div>
 
