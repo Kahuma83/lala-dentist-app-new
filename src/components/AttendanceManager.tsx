@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { AppClock } from "../utils/clock";
 import { formatAttendanceTime } from "../utils/dateUtils";
-import { AttendancePeriod, getAttendanceDateRange } from "../utils/attendanceDateRange";
+import { getAttendanceDateRange } from "../utils/attendanceDateRange";
 
 export const AttendanceManager: React.FC = () => {
   const {
@@ -47,15 +47,22 @@ export const AttendanceManager: React.FC = () => {
   // Filter States
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedBranch, setSelectedBranch] = useState<string>(userBranchId || "ALL");
-  const [attendancePeriod, setAttendancePeriod] = useState<AttendancePeriod>("DAY");
-  const [selectedDate, setSelectedDate] = useState<string>(AppClock.todayDateString());
+  const [selectedStartDate, setSelectedStartDate] = useState<string>(() => AppClock.todayDateString());
+  const [selectedEndDate, setSelectedEndDate] = useState<string>(() => AppClock.todayDateString());
   const [selectedStatus, setSelectedStatus] = useState<string>("ALL");
   const [attendanceRows, setAttendanceRows] = useState(attendances);
   const [isLoadingRecords, setIsLoadingRecords] = useState(false);
   const selectedDateRange = useMemo(
-    () => getAttendanceDateRange(selectedDate, attendancePeriod),
-    [selectedDate, attendancePeriod]
+    () => getAttendanceDateRange(selectedStartDate, selectedEndDate),
+    [selectedStartDate, selectedEndDate]
   );
+  const dateRangeError = !selectedStartDate || !selectedEndDate
+    ? "Pilih tanggal awal dan akhir untuk memuat data absensi."
+    : selectedStartDate > selectedEndDate
+      ? "Tanggal akhir tidak boleh sebelum tanggal awal."
+      : !selectedDateRange
+        ? "Rentang tanggal tidak valid."
+        : null;
 
   // Feedback notifications
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -460,32 +467,31 @@ export const AttendanceManager: React.FC = () => {
             </div>
           )}
 
-          {/* Attendance Period Filter */}
+          {/* Attendance Date Range Filter */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <select
-              value={attendancePeriod}
-              onChange={(e) => setAttendancePeriod(e.target.value as AttendancePeriod)}
-              className="text-xs border border-slate-200 rounded-lg px-2.5 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
-              id="att-period-select"
-              aria-label="Rentang waktu absensi"
-            >
-              <option value="DAY">Harian</option>
-              <option value="WEEK">Mingguan</option>
-              <option value="MONTH">Bulanan</option>
-            </select>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="text-xs border border-slate-200 rounded-lg px-2.5 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
-              id="att-date-input"
-              aria-label="Tanggal acuan absensi"
-            />
-            {attendancePeriod !== "DAY" && selectedDateRange && (
-              <span className="text-[10px] text-slate-500 whitespace-nowrap">
-                {selectedDateRange.startDate} – {selectedDateRange.endDate}
-              </span>
-            )}
+            <label htmlFor="att-start-date-input" className="flex items-center gap-1.5 text-xs text-slate-600">
+              Dari
+              <input
+                type="date"
+                value={selectedStartDate}
+                onChange={(e) => setSelectedStartDate(e.target.value)}
+                className="border border-slate-200 rounded-lg px-2.5 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                id="att-start-date-input"
+                aria-label="Tanggal awal absensi"
+              />
+            </label>
+            <label htmlFor="att-end-date-input" className="flex items-center gap-1.5 text-xs text-slate-600">
+              Sampai
+              <input
+                type="date"
+                value={selectedEndDate}
+                min={selectedStartDate || undefined}
+                onChange={(e) => setSelectedEndDate(e.target.value)}
+                className="border border-slate-200 rounded-lg px-2.5 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                id="att-end-date-input"
+                aria-label="Tanggal akhir absensi"
+              />
+            </label>
           </div>
 
           {/* Status Filter */}
@@ -520,6 +526,11 @@ export const AttendanceManager: React.FC = () => {
           </p>
         </div>
       </div>
+      {dateRangeError && (
+        <p className="text-[11px] text-rose-600" role="alert" id="att-date-range-error">
+          {dateRangeError}
+        </p>
+      )}
 
       {/* Attendance SSOT Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
