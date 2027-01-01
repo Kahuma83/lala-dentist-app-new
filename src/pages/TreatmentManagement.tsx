@@ -3,7 +3,9 @@ import { useApp } from "../context/AppContext";
 import { useRouter } from "../components/Router";
 import { isBranchMatch } from "../utils/branchUtils";
 import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
-import { supabase } from "../lib/supabase";
+import { isSupabaseConfigured, supabase } from "../lib/supabase";
+import { isValidUUID } from "../repositories/supabaseRepositories";
+import { getTreatmentLabOrderBranchIds } from "../utils/treatmentLabOrderBranchScope";
 import {
   TreatmentJob,
   TreatmentJobStatus,
@@ -86,6 +88,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   const { navigate } = useRouter();
   const processedVisitQuery = useRef<string | null>(null);
   const plannedTariffRequestId = useRef(0);
+  const labLoadRequestId = useRef(0);
 
   const [treatments, setTreatments] = useState<TreatmentJob[]>([]);
   const [labOrders, setLabOrders] = useState<LabOrder[]>([]);
@@ -95,6 +98,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   const [externalDoctors, setExternalDoctors] = useState<{ id: string; full_name: string }[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [labLoadWarning, setLabLoadWarning] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Filters
@@ -431,14 +435,18 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
   const loadData = async () => {
     setLoading(true);
     setError(null);
+    setLabLoadWarning(null);
+    setLabOrders([]);
+    const labRequestId = ++labLoadRequestId.current;
     try {
       if (!currentUser) return;
       if (currentUser.role === UserRole.DOCTOR && !currentUser.doctorId) {
         throw new Error("Akun dokter belum terhubung ke data dokter di Supabase.");
       }
 
-      const branchId = currentUser.assignedBranchId || "branch-gebang";
-      const [trList, docList, queueList, externalDoctorResult, picStaffList, labOrderList] = await Promise.all([
+      const branchId = currentUser.assignedBranchId
+        || (currentUser.role === UserRole.DOCTOR ? "" : "branch-gebang");
+      const [trList, docList, queueList, externalDoctorResult, picStaffList] = await Promise.all([
         treatmentRepo.listTreatments(
           currentUser.role,
           currentUser.assignedBranchId,
@@ -460,10 +468,7 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
           : Promise.resolve({ data: [], error: null }),
         (currentUser.role === UserRole.DOCTOR || currentUser.role === UserRole.SUPER_ADMIN)
           ? repos.staff.getTreatmentPicStaffCandidates()
-          : Promise.resolve<TreatmentPicStaffCandidate[]>([]),
-        currentUser.role === UserRole.SUPER_ADMIN
-          ? repos.lab.getLabOrders()
-          : repos.lab.getLabOrders(branchId)
+          : Promise.resolve<TreatmentPicStaffCandidate[]>([])
       ]);
       if (externalDoctorResult.error) {
         throw new Error(`Gagal memuat dokter eksternal: ${externalDoctorResult.error.message}`);
@@ -495,13 +500,49 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
       );
 
       setDoctorsList(docList);
-      setLabOrders(labOrderList);
       setTreatmentPicStaff(picStaffList);
       setExternalDoctors(externalDoctorResult.data || []);
       setTreatments(trList);
       setVisits(vList);
       setQueueItems(queueList);
       setVisitAssistantAssignments(assistantAssignments);
+
+      const labBranchIds = currentUser.role === UserRole.SUPER_ADMIN
+        ? []
+        : getTreatmentLabOrderBranchIds({
+            accountBranchId: currentUser.assignedBranchId,
+            queueItems: queueList,
+            treatments: trList,
+            visits: vList,
+            requireUuid: isSupabaseConfigured
+          });
+      const labOrderRequests = currentUser.role === UserRole.SUPER_ADMIN
+        ? [repos.lab.getLabOrders()]
+        : labBranchIds.map((id) => repos.lab.getLabOrders(id));
+      if (labOrderRequests.length === 0) {
+        if (
+          currentUser.role === UserRole.DOCTOR
+          && (queueList.length > 0 || trList.length > 0)
+        ) {
+          setLabLoadWarning("Status order lab belum dimuat karena kunjungan dokter tidak memiliki ID cabang yang valid.");
+        }
+      } else {
+        void Promise.allSettled(labOrderRequests).then((results) => {
+          if (labRequestId !== labLoadRequestId.current) return;
+
+          const loadedOrders = results.flatMap((result) =>
+            result.status === "fulfilled" ? result.value : []
+          );
+          const failedLoads = results
+            .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+            .map((result) => result.reason instanceof Error ? result.reason.message : String(result.reason));
+
+          setLabOrders([...new Map(loadedOrders.map((order) => [order.id, order])).values()]);
+          setLabLoadWarning(failedLoads.length > 0
+            ? `Data tindakan berhasil dimuat, tetapi sebagian status order lab gagal dimuat: ${failedLoads.join("; ")}`
+            : null);
+        });
+      }
 
       if (selectedTreatment) {
         await loadActivities(selectedTreatment.id);
@@ -1781,6 +1822,12 @@ export const TreatmentManagement: React.FC<TreatmentManagementProps> = ({
           <button onClick={() => setError(null)} className="text-rose-500 hover:text-rose-700">
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {labLoadWarning && (
+        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+          {labLoadWarning}
         </div>
       )}
 
