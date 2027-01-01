@@ -9176,12 +9176,21 @@ export class SupabasePayrollRepository implements PayrollRepository {
   async getPayrollItemsByPayrollIds(payrollIds: string[]): Promise<PayrollItem[]> {
     ensureSupabaseConnected();
     if (payrollIds.length === 0) return [];
-    const { data, error } = await supabase
-      .from("payroll_items")
-      .select("*")
-      .in("payroll_id", payrollIds);
-    if (error) return handleSupabaseReadError("payroll_items", error, []);
-    return (data || []).map((row: any) => this.mapPayrollItemFromDb(row));
+    const pageSize = 1000;
+    const items: PayrollItem[] = [];
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from("payroll_items")
+        .select("*")
+        .in("payroll_id", payrollIds)
+        .order("id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
+      if (error) throw new Error(`Gagal memuat seluruh rincian payroll: ${error.message}`);
+      const page = data || [];
+      items.push(...page.map((row: any) => this.mapPayrollItemFromDb(row)));
+      if (page.length < pageSize) break;
+    }
+    return items;
   }
   async generateMonthlyPayroll(
     staffId: string,

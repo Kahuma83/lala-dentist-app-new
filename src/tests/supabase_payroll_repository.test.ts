@@ -972,4 +972,28 @@ describe("Supabase payroll repository", () => {
       sourceId: "source-1"
     }]);
   });
+
+  it("loads every payroll item across Supabase result pages", async () => {
+    const rows = Array.from({ length: 1001 }, (_, index) => ({
+      id: `item-${String(index).padStart(4, "0")}`,
+      payroll_id: index === 1000 ? "payroll-2" : "payroll-1",
+      description_snapshot: `Item ${index}`,
+      amount_snapshot: index,
+      type: "EARNING",
+      source_id: `source-${index}`
+    }));
+    vi.spyOn(supabaseLib.supabase, "from").mockImplementation(((table: string) =>
+      createQuery(table, calls, (call) => {
+        const range = call.filters.find(([operator]) => operator === "range")?.[1];
+        const [start, end] = String(range || "0-999").split("-").map(Number);
+        return { data: rows.slice(start, end + 1), error: null };
+      })) as any);
+
+    const items = await payrollRepo.getPayrollItemsByPayrollIds(["payroll-1", "payroll-2"]);
+
+    expect(items).toHaveLength(1001);
+    expect(items.at(-1)?.payrollId).toBe("payroll-2");
+    expect(calls.map((call) => call.filters.find(([operator]) => operator === "range")?.[1]))
+      .toEqual(["0-999", "1000-1999"]);
+  });
 });
