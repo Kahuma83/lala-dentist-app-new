@@ -57,6 +57,12 @@ import {
   getStoredBranchRMFormat
 } from "../utils/branchRMSettings";
 import { calculatePayrollTax } from "../utils/payrollTax";
+import { getOperationalMonthUtcRange } from "../utils/accrualPeriodFilter";
+import {
+  isEmployeePortalIncentiveRuleType,
+  isHomeBranchPayroll,
+  supportsEmployeePortalIncentivePayroll
+} from "../utils/employeePortalIncentives";
 import { getDoctorShareBaseAmount } from "../utils/labCompensation";
 import { isGipalInsertionService, isGipalPrintService } from "../utils/gipal";
 import { isLabOrderCandidateService } from "../utils/labOrderEligibility";
@@ -6749,6 +6755,8 @@ export class MockPayrollRepository implements PayrollRepository {
     }
     const payrollId = `payroll-${payrollKeyId}-${staffBranchId || "global"}-${year}-${month}`;
     const periodDate = `${year}-${String(month).padStart(2, "0")}-15`;
+    const accrualPeriod = getOperationalMonthUtcRange(`${year}-${String(month).padStart(2, "0")}`);
+    if (!accrualPeriod) throw new Error("Periode payroll tidak valid.");
 
     // Check if payroll already exists
     let existingIndex = db.payrolls.findIndex((p: MonthlyPayroll) =>
@@ -6775,14 +6783,22 @@ export class MockPayrollRepository implements PayrollRepository {
     }
     const effectiveBaseSalary = baseSalary !== undefined ? baseSalary : activeBaseRule?.valueSnapshot ?? 2500000;
     const isDoctor = staff?.position === StaffPosition.DOCTOR || !!doctor;
+    const consolidatesPortalIncentives = supportsEmployeePortalIncentivePayroll(staff?.position);
+    const isPortalIncentivePayroll = consolidatesPortalIncentives &&
+      isHomeBranchPayroll(staffBranchId, staff?.branchId);
 
     // Calculate accruals for the same person only within the target month.
     const staffAccruals = db.accruals.filter((a: CompensationAccrual) => {
       if (!candidateIds.has(a.staffId)) return false;
-      if (requestedBranchId && a.branchId !== requestedBranchId) return false;
       if (!a.accruedAt) return false;
-      const [accYear, accMonth] = a.accruedAt.slice(0, 7).split("-").map((part) => parseInt(part, 10));
-      return accYear === year && accMonth === month;
+      const accruedAt = Date.parse(a.accruedAt);
+      if (!Number.isFinite(accruedAt) ||
+        accruedAt < Date.parse(accrualPeriod.startInclusive) ||
+        accruedAt >= Date.parse(accrualPeriod.endExclusive)) return false;
+      if (consolidatesPortalIncentives && isEmployeePortalIncentiveRuleType(a.ruleTypeSnapshot)) {
+        return isPortalIncentivePayroll;
+      }
+      return !staffBranchId || a.branchId === staffBranchId;
     });
     let totalCompensation = staffAccruals.reduce((sum: number, a: CompensationAccrual) => sum + a.amount, 0);
     const replacementAssignments = db.replacementAssignments.filter((assignment: StaffReplacementAssignment) => {
@@ -6933,8 +6949,10 @@ export class MockPayrollRepository implements PayrollRepository {
       db.payrollItems.push({
         id: `item-${payrollId}-accrual-${idx + 1}`,
         payrollId,
-        descriptionSnapshot: accrual.ruleTypeSnapshot === "STAFF_VISIT_REFERRAL"
-          ? `Insentif Referral Kunjungan (#${accrual.sourceId})`
+        descriptionSnapshot: consolidatesPortalIncentives && isEmployeePortalIncentiveRuleType(accrual.ruleTypeSnapshot)
+          ? `Total Insentif Portal (#${accrual.sourceId})`
+          : accrual.ruleTypeSnapshot === "STAFF_VISIT_REFERRAL"
+            ? `Insentif Referral Kunjungan (#${accrual.sourceId})`
           : isDoctor
             ? `Sharing Dokter - Kompensasi Tindakan (#${accrual.sourceId})`
             : `Insentif Kompensasi Tindakan (#${accrual.sourceId})`,

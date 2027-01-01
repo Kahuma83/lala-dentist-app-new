@@ -26,7 +26,7 @@ describe("employee portal navigation and row-level access", () => {
     }
     expect(portal).toContain('(id !== "incentives" || staffContext.role === "BRANCH_ADMIN" || staffContext.role === "DOCTOR_ASSISTANT")');
     expect(portal).toContain('.eq("staff_id", staffContext!.staffId)');
-    expect(portal).toContain('"STAFF_VISIT_REFERRAL", "ASSISTANT_TREATMENT", "PERCENTAGE", "FIXED_PER_TREATMENT"');
+    expect(portal).toContain("EMPLOYEE_PORTAL_INCENTIVE_RULE_TYPES");
     expect(portal).toContain('row.rule_type_snapshot === "STAFF_VISIT_REFERRAL"');
     expect(portal).toContain('row.rule_type_snapshot === "ASSISTANT_TREATMENT"');
     expect(portal).toContain('"Insentif tindakan"');

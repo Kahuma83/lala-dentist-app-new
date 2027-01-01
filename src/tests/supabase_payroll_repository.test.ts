@@ -667,6 +667,65 @@ describe("Supabase payroll repository", () => {
     ]);
   });
 
+  it.each([
+    { payrollBranchId: "branch-1", portalItems: 4, compensation: 596_000 },
+    { payrollBranchId: "branch-2", portalItems: 0, compensation: 70_000 }
+  ])("consolidates portal incentives only in the home-branch payroll ($payrollBranchId)", async ({
+    payrollBranchId,
+    portalItems,
+    compensation
+  }) => {
+    const insertedPayroll = {
+      id: `payroll-${payrollBranchId}`,
+      staff_id: "staff-1",
+      branch_id: payrollBranchId,
+      month: 10,
+      year: 2026,
+      base_salary: 1_500_000,
+      total_compensation: compensation,
+      total_deductions: 0,
+      net_salary: 1_500_000 + compensation,
+      status: "DRAFT",
+      created_at: "2026-10-01T00:00:00.000Z",
+      updated_at: "2026-10-01T00:00:00.000Z"
+    };
+    const accruals = [
+      { id: "accrual-referral", source_id: "visit-1", staff_id: "staff-1", branch_id: "branch-1", rule_type_snapshot: "STAFF_VISIT_REFERRAL", amount: 572_000, accrued_at: "2026-10-12T03:00:00.000Z" },
+      { id: "accrual-assistant", source_id: "treatment-2", staff_id: "staff-1", branch_id: "branch-2", rule_type_snapshot: "ASSISTANT_TREATMENT", amount: 12_000, accrued_at: "2026-10-12T03:00:00.000Z" },
+      { id: "accrual-percentage", source_id: "treatment-3", staff_id: "staff-1", branch_id: "branch-2", rule_type_snapshot: "PERCENTAGE", amount: 8_000, accrued_at: "2026-10-12T03:00:00.000Z" },
+      { id: "accrual-fixed", source_id: "treatment-4", staff_id: "staff-1", branch_id: "branch-3", rule_type_snapshot: "FIXED_PER_TREATMENT", amount: 4_000, accrued_at: "2026-10-12T03:00:00.000Z" },
+      { id: "accrual-local", source_id: "treatment-5", staff_id: "staff-1", branch_id: "branch-2", rule_type_snapshot: "OTHER", amount: 70_000, accrued_at: "2026-10-12T03:00:00.000Z" }
+    ];
+    vi.spyOn(supabaseLib.supabase, "from").mockImplementation(((table: string) =>
+      createQuery(table, calls, (call) => {
+        if (call.table === "staff") {
+          return { data: { id: "staff-1", branch_id: "branch-1", position: "BRANCH_ADMIN" }, error: null };
+        }
+        if (call.table === "dental_branches") {
+          return { data: { id: payrollBranchId, is_active: true }, error: null };
+        }
+        if (call.table === "monthly_payrolls" && call.action === "select") return { data: null, error: null };
+        if (call.table === "compensation_accruals") return { data: accruals, error: null };
+        return { data: [], error: null };
+      })) as any);
+    const rpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({ data: insertedPayroll, error: null } as any);
+
+    await payrollRepo.generateMonthlyPayroll("staff-1", 10, 2026, 1_500_000, false, payrollBranchId);
+
+    const savedPayload = rpc.mock.calls[0][1]?.p_payroll_payload;
+    expect(savedPayload).toMatchObject({ total_compensation: compensation });
+    const savedItems = rpc.mock.calls[0][1]?.p_payroll_items as Array<Record<string, unknown>>;
+    expect(savedItems.filter((item) => String(item.description_snapshot).includes("Total Insentif Portal"))).toHaveLength(portalItems);
+    const accrualQuery = calls.find((call) => call.table === "compensation_accruals");
+    expect(accrualQuery?.filters).toContainEqual(["gte", "accrued_at", "2026-09-30T17:00:00.000Z"]);
+    expect(accrualQuery?.filters).toContainEqual(["lt", "accrued_at", "2026-10-31T17:00:00.000Z"]);
+    if (payrollBranchId === "branch-1") {
+      expect(accrualQuery?.filters).not.toContainEqual(["eq", "branch_id", "branch-1"]);
+    } else {
+      expect(accrualQuery?.filters).toContainEqual(["eq", "branch_id", "branch-2"]);
+    }
+  });
+
   it("uses the fixed Rp60,000 daily absence deduction for doctor payroll", async () => {
     const insertedPayroll = {
       id: "doctor-payroll-1",
