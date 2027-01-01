@@ -162,6 +162,7 @@ import { canViewPatientPhone, redactPatientPhone } from "../utils/patientPrivacy
 import { generateInvoiceNumber, generateReceiptNumber } from "../utils/documentUtils";
 import { checkRMUniqueness, getPatientMedicalRecordNumber } from "../utils/rmUtils";
 import { normalizeReferralServiceName } from "../utils/referralIncentives";
+import { getOperationalMonthUtcRange } from "../utils/accrualPeriodFilter";
 import { selectMostSpecificTreatmentRules } from "../utils/compensationRules";
 import {
   DEFAULT_OPERATIONAL_DATA_LOOKBACK_DAYS,
@@ -9248,8 +9249,8 @@ export class SupabasePayrollRepository implements PayrollRepository {
 
     const periodStart = `${year}-${String(month).padStart(2, "0")}-01`;
     const nextMonth = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10);
-    const periodStartTimestamp = new Date(Date.UTC(year, month - 1, 1)).toISOString();
-    const nextMonthTimestamp = new Date(Date.UTC(year, month, 1)).toISOString();
+    const accrualPeriod = getOperationalMonthUtcRange(`${year}-${String(month).padStart(2, "0")}`);
+    if (!accrualPeriod) throw new Error("Periode payroll tidak valid.");
     let existingQuery = supabase
       .from("monthly_payrolls")
       .select("*")
@@ -9262,8 +9263,8 @@ export class SupabasePayrollRepository implements PayrollRepository {
     let accrualQuery = supabase
       .from("compensation_accruals")
       .select("id, amount, source_id, accrued_at, staff_id, rule_type_snapshot, branch_id")
-      .gte("accrued_at", periodStartTimestamp)
-      .lt("accrued_at", nextMonthTimestamp);
+      .gte("accrued_at", accrualPeriod.startInclusive)
+      .lt("accrued_at", accrualPeriod.endExclusive);
     if (branchId) accrualQuery = accrualQuery.eq("branch_id", branchId);
     let overtimeQuery = supabase
       .from("overtime_records")
