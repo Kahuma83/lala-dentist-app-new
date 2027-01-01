@@ -1549,6 +1549,12 @@ export interface OvertimeRepository {
   detectFromAttendance(attendanceId: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord | null>;
   submit(id: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord>;
   resetAndResubmit(id: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord>;
+  correctApproved(
+    id: string,
+    approvedOvertimeMinutes: number,
+    reason: string,
+    currentUserRole?: UserRole
+  ): Promise<OvertimeRecord>;
   approve(
     id: string,
     approverName: string,

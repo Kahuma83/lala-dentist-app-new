@@ -380,13 +380,21 @@ describe("Supabase payroll repository", () => {
       };
       vi.spyOn(supabaseLib.supabase, "from").mockImplementation(((table: string) =>
         createQuery(table, calls, (call) => ({
-          data: table === "staff"
-            ? { position: "ASSISTANT" }
-            : call.action === "update"
-              ? { ...record, ...(call.payload as Record<string, unknown>) }
-              : record,
+          data: table === "staff" ? { position: "ASSISTANT" } : record,
           error: null
         }))) as any);
+      const rpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({
+        data: {
+          ...record,
+          status: "APPROVED",
+          approved_overtime_minutes: 65,
+          is_national_holiday: true,
+          calculation_method: "APPROVED_MINUTES_PRORATED",
+          hourly_rate_snapshot: 30000,
+          overtime_amount_snapshot: 32500
+        },
+        error: null
+      } as any);
 
       const approved = await overtimeRepo.approve(
         "overtime-1",
@@ -404,13 +412,72 @@ describe("Supabase payroll repository", () => {
         hourlyRateSnapshot: 30000,
         overtimeAmountSnapshot: 32500
       });
-      expect(calls.find((call) => call.table === "overtime_records" && call.action === "update")?.payload)
-        .toMatchObject({
-          approved_overtime_minutes: 65,
-          is_national_holiday: true,
-          hourly_rate_snapshot: 30000,
-          overtime_amount_snapshot: 32500
-        });
+      expect(rpc).toHaveBeenCalledWith("approve_overtime_and_sync_draft_payroll", {
+        p_overtime_id: "overtime-1",
+        p_approved_minutes: 65,
+        p_is_national_holiday: true,
+        p_approver_name: "Super Admin"
+      });
+    });
+
+    it("corrects approved overtime through the audited server function", async () => {
+      const record = {
+        id: "overtime-1",
+        staff_id: "staff-1",
+        branch_id: "branch-1",
+        attendance_id: "attendance-1",
+        date: "2026-10-04",
+        scheduled_end_at: "16:00",
+        actual_end_at: "17:20",
+        overtime_minutes: 80,
+        overtime_hours: 1,
+        approved_overtime_minutes: 65,
+        is_national_holiday: true,
+        hourly_rate_snapshot: 30000,
+        overtime_amount_snapshot: 32500,
+        status: "APPROVED"
+      };
+      vi.spyOn(supabaseLib.supabase, "from").mockImplementation(((table: string) =>
+        createQuery(table, calls, () => ({ data: record, error: null }))) as any);
+      const rpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({
+        data: {
+          ...record,
+          status: "SUBMITTED",
+          approved_overtime_minutes: 50,
+          hourly_rate_snapshot: null,
+          overtime_amount_snapshot: null
+        },
+        error: null
+      } as any);
+
+      const corrected = await overtimeRepo.correctApproved(
+        "overtime-1",
+        50,
+        "Durasi persetujuan sebelumnya salah",
+        UserRole.SUPER_ADMIN
+      );
+
+      expect(corrected).toMatchObject({
+        status: "SUBMITTED",
+        approvedOvertimeMinutes: 50,
+        isNationalHoliday: true,
+        overtimeAmountSnapshot: null
+      });
+      expect(rpc).toHaveBeenCalledWith("correct_approved_overtime", {
+        p_overtime_id: "overtime-1",
+        p_approved_minutes: 50,
+        p_reason: "Durasi persetujuan sebelumnya salah"
+      });
+    });
+
+    it("requires a Super Admin and a valid reason to correct approved overtime", async () => {
+      await expect(
+        overtimeRepo.correctApproved("overtime-1", 50, "Alasan yang cukup", UserRole.BRANCH_ADMIN)
+      ).rejects.toThrow(/Super Admin/);
+      await expect(
+        overtimeRepo.correctApproved("overtime-1", 50, "  ", UserRole.SUPER_ADMIN)
+      ).rejects.toThrow(/5 sampai 500/);
+      expect(calls).toHaveLength(0);
     });
 
     it("rejects approval when the overtime record belongs to a doctor", async () => {
