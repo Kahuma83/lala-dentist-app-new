@@ -22,6 +22,16 @@ const pendingPriceRpc = pendingPriceMigration.match(
 const labOrderPriceUpdate = pendingPriceRpc.match(
   /UPDATE public\.lab_orders[\s\S]*?RETURNING \* INTO v_order;/
 )?.[0] || "";
+const journalRedatingMigration = readFileSync(
+  resolve(process.cwd(), "supabase/manual-migrations/20270322000000_late_lab_invoice_journal_redating.sql"),
+  "utf8"
+);
+const journalRedatingRpc = journalRedatingMigration.match(
+  /CREATE OR REPLACE FUNCTION public\.redate_late_lab_invoice_adjustment_internal\([\s\S]*?\$\$;/
+)?.[0] || "";
+const futureJournalRedatingTrigger = journalRedatingMigration.match(
+  /CREATE OR REPLACE FUNCTION public\.redate_new_late_lab_invoice_adjustment\(\)[\s\S]*?\$\$;/
+)?.[0] || "";
 
 describe("late lab invoice price correction migration", () => {
   it("limits correction to received late-result orders, excluding pending late orders", () => {
@@ -58,5 +68,23 @@ describe("late lab invoice price correction migration", () => {
     expect(labOrderPriceUpdate).toContain("patient_invoice_new_treatment_price = p_new_treatment_price");
     expect(labOrderPriceUpdate).not.toMatch(/\bstatus\s*=/i);
     expect(labOrderPriceUpdate).not.toContain("invoice_amount =");
+  });
+
+  it("re-dates historical lab adjustments with linked reversal, replacement, and audit records", () => {
+    expect(journalRedatingRpc).toContain("public.reverse_posted_journal");
+    expect(journalRedatingRpc).toContain("v_invoice.invoice_date");
+    expect(journalRedatingRpc).toContain("late_lab_invoice_journal_redate_audit");
+    expect(journalRedatingRpc).toContain("invoice_adjustment_replacement_journal_id");
+    expect(journalRedatingRpc).toContain("account.code = '1100'");
+    expect(journalRedatingRpc).toContain("account.code = '4000'");
+    expect(journalRedatingRpc).not.toMatch(/UPDATE public\.journal_entries[\s\S]*?journal_date\s*=/i);
+  });
+
+  it("automatically aligns future lab price adjustments with their immutable invoice date", () => {
+    expect(futureJournalRedatingTrigger).toContain("NEW.invoice_adjustment_journal_id");
+    expect(futureJournalRedatingTrigger).toContain("v_invoice_date");
+    expect(futureJournalRedatingTrigger).toContain("redate_late_lab_invoice_adjustment_internal");
+    expect(journalRedatingMigration).toContain("AFTER UPDATE OF invoice_adjustment_journal_id, invoice_id, invoice_price_adjusted_at");
+    expect(journalRedatingMigration).toContain("preview_late_lab_invoice_adjustment_redate");
   });
 });
