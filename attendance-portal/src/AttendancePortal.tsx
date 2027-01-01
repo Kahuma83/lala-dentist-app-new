@@ -28,6 +28,7 @@ import {
 import { User } from "@supabase/supabase-js";
 import { isSupabaseConfigured, supabase } from "../../src/lib/supabase";
 import { getOperationalDateString } from "../../src/utils/dateUtils";
+import { EMPLOYEE_PORTAL_INCENTIVE_RULE_TYPES } from "../../src/utils/employeePortalIncentives";
 import {
   changeAuthenticatedPassword,
   resetAuthenticatedPassword
@@ -1343,7 +1344,7 @@ export function AttendancePortal() {
             .from("compensation_accruals")
             .select("id,rule_id_snapshot,rule_type_snapshot,source_id,branch_id,amount,accrued_at")
             .eq("staff_id", staffContext!.staffId)
-            .in("rule_type_snapshot", ["STAFF_VISIT_REFERRAL", "ASSISTANT_TREATMENT", "PERCENTAGE", "FIXED_PER_TREATMENT"])
+            .in("rule_type_snapshot", [...EMPLOYEE_PORTAL_INCENTIVE_RULE_TYPES])
             .gte("accrued_at", startsAt)
             .lt("accrued_at", endsAt)
             .order("accrued_at", { ascending: false })

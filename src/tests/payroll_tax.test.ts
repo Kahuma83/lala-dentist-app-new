@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { calculatePayrollTax } from "../utils/payrollTax";
 import { MockDatabase } from "../data/mockData";
 import { MockPayrollRepository } from "../repositories/mockRepositories";
-import { AttendanceStatus, StaffCompensationRule } from "../types/domain";
+import { AttendanceStatus, StaffCompensationRule, StaffPosition } from "../types/domain";
 
 describe("calculatePayrollTax", () => {
   it("calculates flexible percentage deductions from gross income", () => {
@@ -85,6 +85,43 @@ describe("calculatePayrollTax", () => {
     expect(kampusItems.some((item) => item.sourceId === "sharing-gebang")).toBe(false);
     expect(gebangTax?.amountSnapshot).toBe(Math.round(gebangGross * 0.025));
     expect(kampusTax?.amountSnapshot).toBe(Math.round(kampusGross * 0.05));
+  });
+
+  it("consolidates portal incentives across branches only in the assistant's home payroll", async () => {
+    const db = MockDatabase.resetInstance();
+    const payrollRepo = new MockPayrollRepository();
+    const staff = db.staff.find((candidate) => candidate.id === "staff-ast-clary");
+    if (!staff) throw new Error("Expected assistant fixture");
+    expect(staff.position).toBe(StaffPosition.ASSISTANT);
+    staff.branchId = "branch-gebang";
+    db.accruals = db.accruals.filter((accrual) =>
+      accrual.staffId !== staff.id && accrual.staffId !== staff.userAccountId
+    );
+    db.accruals.push(
+      { id: "portal-referral", staffId: staff.id, branchId: "branch-gebang", ruleTypeSnapshot: "STAFF_VISIT_REFERRAL", amount: 572_000, sourceId: "visit-1", accruedAt: "2026-10-12T03:00:00.000Z" },
+      { id: "portal-assistant", staffId: staff.id, branchId: "branch-kampus", ruleTypeSnapshot: "ASSISTANT_TREATMENT", amount: 12_000, sourceId: "treatment-2", accruedAt: "2026-10-12T03:00:00.000Z" },
+      { id: "portal-percentage", staffId: staff.id, branchId: "branch-kampus", ruleTypeSnapshot: "PERCENTAGE", amount: 8_000, sourceId: "treatment-3", accruedAt: "2026-10-12T03:00:00.000Z" },
+      { id: "portal-fixed", staffId: staff.id, branchId: "branch-kencong", ruleTypeSnapshot: "FIXED_PER_TREATMENT", amount: 4_000, sourceId: "treatment-4", accruedAt: "2026-10-12T03:00:00.000Z" },
+      { id: "branch-only", staffId: staff.id, branchId: "branch-kampus", ruleTypeSnapshot: "OTHER", amount: 70_000, sourceId: "treatment-5", accruedAt: "2026-10-12T03:00:00.000Z" }
+    );
+
+    const homePayroll = await payrollRepo.generateMonthlyPayroll(staff.id, 10, 2026, 1_500_000);
+    const otherBranchPayroll = await payrollRepo.generateMonthlyPayroll(
+      staff.id,
+      10,
+      2026,
+      1_500_000,
+      false,
+      "branch-kampus"
+    );
+    const homeItems = await payrollRepo.getPayrollItems(homePayroll.id);
+    const otherBranchItems = await payrollRepo.getPayrollItems(otherBranchPayroll.id);
+
+    expect(homePayroll.totalCompensation).toBe(596_000);
+    expect(homeItems.filter((item) => item.descriptionSnapshot.includes("Total Insentif Portal"))).toHaveLength(4);
+    expect(otherBranchPayroll.totalCompensation).toBe(70_000);
+    expect(otherBranchItems.some((item) => item.descriptionSnapshot.includes("Total Insentif Portal"))).toBe(false);
+    expect(otherBranchItems.some((item) => item.sourceId === "branch-only")).toBe(true);
   });
 
   it("counts doctor sitting-fee attendance only for the payroll branch", async () => {

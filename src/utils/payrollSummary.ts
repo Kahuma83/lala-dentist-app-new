@@ -26,6 +26,8 @@ export const summarizePayrollItems = (
       }
     } else if (/gaji pokok|base salary/.test(description)) {
       label = "Gaji Pokok";
+    } else if (/total insentif portal/.test(description)) {
+      label = "Total Insentif";
     } else if (/referral/.test(description)) {
       label = "Insentif Referral";
     } else if (/sitting fee|uang duduk/.test(description)) {

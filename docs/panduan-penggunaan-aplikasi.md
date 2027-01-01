@@ -321,7 +321,7 @@ Super Admin memiliki menu lintas cabang. Sebelum menyimpan atau memproses transa
 - Kelola data Dokter, pegawai, cabang, layanan, tarif, jadwal, dan pengaturan klinik sesuai kewenangan.
 - Pastikan pegawai ditempatkan di cabang dan jabatan yang benar sebelum membuat akun masuk.
 - Untuk pegawai magang baru, aktifkan **Staff baru ini berstatus magang** dan isi cabang serta tanggal mulai/selesai. Untuk pegawai tetap yang magang di cabang lain, buka data staff tersebut lalu tambahkan **Penugasan Magang** pada cabang dan periode tujuan; profil dan cabang utama staff tetap dipertahankan.
-- Selama penugasan magang, staff tidak memperoleh insentif referral maupun lembur di cabang tersebut. Untuk staff tetap yang magang lintas cabang, gaji cabang utama tetap berjalan; atur nominal kompensasi magang sebagai aturan **Gaji Pokok** untuk staff, cabang tujuan, dan periode penugasan di **Kompensasi**. Payroll cabang tujuan dibuat terpisah dari payroll cabang utama.
+- Selama penugasan magang, staff tidak memperoleh insentif referral maupun lembur di cabang tersebut. Untuk staff tetap yang magang lintas cabang, gaji cabang utama tetap berjalan; atur nominal kompensasi magang sebagai aturan **Gaji Pokok** untuk staff, cabang tujuan, dan periode penugasan di **Kompensasi**. Payroll cabang tujuan dibuat terpisah dari payroll cabang utama; insentif yang tampil di Portal Pegawai digabungkan ke payroll cabang utama agar tidak dibayar dua kali.
 - Setelah penugasan dibuat, atur shift staff di cabang tujuan. Pegawai dapat melakukan absensi di cabang tersebut melalui Portal Pegawai selama penugasan magang dan jadwal shift masih berlaku.
 - Saat mengubah jadwal atau shift, periksa tanggal, cabang, jam, serta pegawai yang ditugaskan.
 - Tinjau permohonan cuti/izin dan lembur yang memerlukan keputusan Super Admin sebelum disetujui atau ditolak.
@@ -335,6 +335,7 @@ Super Admin memiliki menu lintas cabang. Sebelum menyimpan atau memproses transa
 **Menu:** **Payroll**.
 
 - Periksa periode, nama pegawai, cabang, komponen gaji, potongan, dan total sebelum menyetujui penggajian.
+- Untuk Branch Admin dan Asisten, slip pada cabang utama memuat total empat jenis insentif yang terlihat di Portal Pegawai dari seluruh cabang pada bulan WIB yang sama. Rincian tetap tersimpan per akrual, tetapi diringkas menjadi satu baris **Total Insentif** pada slip.
 - Draft tidak dibuat otomatis saat menu dibuka. Super Admin dapat menyiapkan draft periode sebelumnya dengan tombol **Siapkan draft periode sebelumnya**; payroll Dokter hanya disiapkan untuk cabang dengan penempatan aktif dan jadwal praktik pada periode tersebut.
 - Penggajian bulanan perlu disetujui. Transfer atau pembayaran tetap dilakukan petugas secara nyata; menandai pembayaran di aplikasi bukan pengganti transfer.
 - Gunakan **Payroll** untuk penggajian pegawai yang diproses sesuai jadwal pembayaran klinik.

@@ -163,6 +163,11 @@ import { generateInvoiceNumber, generateReceiptNumber } from "../utils/documentU
 import { checkRMUniqueness, getPatientMedicalRecordNumber } from "../utils/rmUtils";
 import { normalizeReferralServiceName } from "../utils/referralIncentives";
 import { getOperationalMonthUtcRange } from "../utils/accrualPeriodFilter";
+import {
+  isEmployeePortalIncentiveRuleType,
+  isHomeBranchPayroll,
+  supportsEmployeePortalIncentivePayroll
+} from "../utils/employeePortalIncentives";
 import { selectMostSpecificTreatmentRules } from "../utils/compensationRules";
 import {
   DEFAULT_OPERATIONAL_DATA_LOOKBACK_DAYS,
@@ -9226,6 +9231,9 @@ export class SupabasePayrollRepository implements PayrollRepository {
     if (!branchId) {
       branchId = doctor?.assigned_branch_id || null;
     }
+    const consolidatesPortalIncentives = supportsEmployeePortalIncentivePayroll(staff.position);
+    const isPortalIncentivePayroll = consolidatesPortalIncentives &&
+      isHomeBranchPayroll(branchId, staff.branch_id);
     if (branchId) {
       const { data: branch, error: branchError } = await supabase
         .from("dental_branches")
@@ -9265,7 +9273,7 @@ export class SupabasePayrollRepository implements PayrollRepository {
       .select("id, amount, source_id, accrued_at, staff_id, rule_type_snapshot, branch_id")
       .gte("accrued_at", accrualPeriod.startInclusive)
       .lt("accrued_at", accrualPeriod.endExclusive);
-    if (branchId) accrualQuery = accrualQuery.eq("branch_id", branchId);
+    if (branchId && !isPortalIncentivePayroll) accrualQuery = accrualQuery.eq("branch_id", branchId);
     let overtimeQuery = supabase
       .from("overtime_records")
       .select("id, date, overtime_hours, overtime_amount_snapshot, staff_id, branch_id")
@@ -9332,9 +9340,13 @@ export class SupabasePayrollRepository implements PayrollRepository {
       throw new Error(`Payroll periode ${month}/${year} sudah berstatus ${existing.status} dan tidak dapat dihitung ulang.`);
     }
 
-    const accruals = (accrualsResult.data || []).filter((row: any) =>
-      candidateIds.has(row.staff_id) && (!branchId || row.branch_id === branchId)
-    );
+    const accruals = (accrualsResult.data || []).filter((row: any) => {
+      if (!candidateIds.has(row.staff_id)) return false;
+      if (consolidatesPortalIncentives && isEmployeePortalIncentiveRuleType(row.rule_type_snapshot)) {
+        return row.staff_id === staff.id && isPortalIncentivePayroll;
+      }
+      return !branchId || row.branch_id === branchId;
+    });
     const overtimes = (overtimeResult.data || []).filter((row: any) =>
       !isDoctor && candidateIds.has(row.staff_id) && (!branchId || row.branch_id === branchId)
     );
@@ -9424,7 +9436,9 @@ export class SupabasePayrollRepository implements PayrollRepository {
         type: "EARNING"
       },
       ...accruals.map((row: any) => ({
-        description_snapshot: row.rule_type_snapshot === "STAFF_VISIT_REFERRAL"
+        description_snapshot: consolidatesPortalIncentives && isEmployeePortalIncentiveRuleType(row.rule_type_snapshot)
+          ? `Total Insentif Portal (#${row.source_id || row.id})`
+          : row.rule_type_snapshot === "STAFF_VISIT_REFERRAL"
           ? `Insentif Referral Kunjungan (#${row.source_id || row.id})`
           : isDoctor
             ? `Sharing Dokter - Kompensasi Tindakan (#${row.source_id || row.id})`

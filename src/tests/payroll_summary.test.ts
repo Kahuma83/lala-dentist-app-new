@@ -32,4 +32,15 @@ describe("payroll slip summary", () => {
       { label: "Insentif Referral", type: "EARNING", amount: 3_000 }
     ]);
   });
+
+  it("groups portal incentive types into one total", () => {
+    const rows = summarizePayrollItems([
+      { descriptionSnapshot: "Total Insentif Portal (#referral-id)", amountSnapshot: 572_000, type: "EARNING" },
+      { descriptionSnapshot: "Total Insentif Portal (#treatment-id)", amountSnapshot: 24_000, type: "EARNING" }
+    ], false);
+
+    expect(rows).toEqual([
+      { label: "Total Insentif", type: "EARNING", amount: 596_000 }
+    ]);
+  });
 });

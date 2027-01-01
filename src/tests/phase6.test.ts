@@ -576,7 +576,7 @@ describe("Phase 6: Compensation, Payroll & Master Configuration Test Suite", () 
     const items = await payrollRepo.getPayrollItems(payroll.id);
     expect(items.length).toBeGreaterThanOrEqual(2);
     expect(items.some((i) => i.descriptionSnapshot.includes("Gaji Pokok"))).toBe(true);
-    expect(items.some((i) => i.descriptionSnapshot.includes("Kompensasi"))).toBe(true);
+    expect(items.some((i) => i.descriptionSnapshot.includes("Total Insentif Portal"))).toBe(true);
   });
 
   it("deducts unpaid scheduled absence at base salary divided by 25 days without double-counting a date", async () => {
