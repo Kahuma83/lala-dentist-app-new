@@ -648,7 +648,12 @@ describe("Supabase payroll repository", () => {
     expect(calls.find((call) => call.table === "compensation_accruals")?.filters).toContainEqual([
       "gte",
       "accrued_at",
-      "2026-10-01T00:00:00.000Z"
+      "2026-09-30T17:00:00.000Z"
+    ]);
+    expect(calls.find((call) => call.table === "compensation_accruals")?.filters).toContainEqual([
+      "lt",
+      "accrued_at",
+      "2026-10-31T17:00:00.000Z"
     ]);
     expect(calls.find((call) => call.table === "overtime_records")?.filters).toContainEqual([
       "eq",
