@@ -17,7 +17,8 @@ import {
   Calendar,
   Send,
   Check,
-  X
+  X,
+  Pencil
 } from "lucide-react";
 
 export const OvertimeManager: React.FC = () => {
@@ -56,6 +57,9 @@ export const OvertimeManager: React.FC = () => {
 
   const [rejectionModalRecord, setRejectionModalRecord] = useState<OvertimeRecord | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
+  const [correctionModalRecord, setCorrectionModalRecord] = useState<OvertimeRecord | null>(null);
+  const [correctedMinutes, setCorrectedMinutes] = useState("");
+  const [correctionReason, setCorrectionReason] = useState("");
 
   const showSuccess = (msg: string) => {
     setSuccessMessage(msg);
@@ -171,6 +175,28 @@ export const OvertimeManager: React.FC = () => {
       showSuccess("Penolakan dibatalkan. Lembur dihitung ulang dan diajukan kembali (SUBMITTED).");
     } catch (err: any) {
       showError(err.message || "Gagal membatalkan penolakan dan mengajukan ulang lembur.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCorrectApproved = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!correctionModalRecord) return;
+    setIsSubmitting(true);
+    try {
+      await overtimeRepo.correctApproved(
+        correctionModalRecord.id,
+        Number(correctedMinutes),
+        correctionReason,
+        currentUser?.role
+      );
+      await refreshData();
+      setCorrectionModalRecord(null);
+      setCorrectionReason("");
+      showSuccess("Durasi lembur dikoreksi dan dikirim kembali untuk persetujuan. Draft payroll terkait disinkronkan.");
+    } catch (err: any) {
+      showError(err.message || "Gagal mengoreksi lembur.");
     } finally {
       setIsSubmitting(false);
     }
@@ -563,7 +589,7 @@ export const OvertimeManager: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-3 px-4 font-bold text-slate-900">
-                        {ot.overtimeMinutes} Menit <span className="text-[11px] text-slate-500 font-normal">({ot.overtimeHours.toFixed(1)} Jam)</span>
+                        {ot.overtimeMinutes} Menit <span className="text-[11px] text-slate-500 font-normal">({(ot.overtimeMinutes / 60).toFixed(1)} Jam)</span>
                       </td>
                       <td className="py-3 px-4">
                         {ot.status === OvertimeStatus.DETECTED && (
@@ -613,7 +639,11 @@ export const OvertimeManager: React.FC = () => {
                           </div>
                         )}
                         {ot.status === OvertimeStatus.SUBMITTED && (
-                          <span className="text-slate-400 italic">Menunggu persetujuan...</span>
+                          <div className="text-slate-500 italic">
+                            {ot.approvedOvertimeMinutes != null
+                              ? `Menunggu persetujuan ulang: ${ot.approvedOvertimeMinutes} menit`
+                              : "Menunggu persetujuan..."}
+                          </div>
                         )}
                         {(isBranchAdmin || isSuperAdmin) && ot.status === OvertimeStatus.DETECTED && (
                           <span className="text-slate-400 italic">Belum diajukan</span>
@@ -643,8 +673,8 @@ export const OvertimeManager: React.FC = () => {
                             <>
                               <button
                                 onClick={() => {
-                                  setApprovedMinutes(String(ot.overtimeMinutes));
-                                  setIsNationalHoliday(false);
+                                  setApprovedMinutes(String(ot.approvedOvertimeMinutes ?? ot.overtimeMinutes));
+                                  setIsNationalHoliday(Boolean(ot.isNationalHoliday));
                                   setApprovalModalRecord(ot);
                                 }}
                                 className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg font-semibold transition-colors flex items-center gap-1"
@@ -665,9 +695,25 @@ export const OvertimeManager: React.FC = () => {
                             </>
                           )}
                           {ot.status === OvertimeStatus.APPROVED && (
-                            <span className="text-emerald-600 font-semibold text-[11px] flex items-center gap-1">
-                              <ShieldCheck className="w-3.5 h-3.5" /> Selesai
-                            </span>
+                            <>
+                              {isSuperAdmin && (
+                                <button
+                                  onClick={() => {
+                                    setCorrectedMinutes(String(ot.approvedOvertimeMinutes ?? ot.overtimeMinutes));
+                                    setCorrectionReason("");
+                                    setCorrectionModalRecord(ot);
+                                  }}
+                                  disabled={isSubmitting}
+                                  className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg font-semibold transition-colors flex items-center gap-1"
+                                  title="Koreksi durasi lembur yang disetujui"
+                                >
+                                  <Pencil className="w-3 h-3" /> Koreksi
+                                </button>
+                              )}
+                              <span className="text-emerald-600 font-semibold text-[11px] flex items-center gap-1">
+                                <ShieldCheck className="w-3.5 h-3.5" /> Selesai
+                              </span>
+                            </>
                           )}
                           {ot.status === OvertimeStatus.PAID && (
                             <span className="text-blue-600 font-semibold text-[11px] flex items-center gap-1">
@@ -701,8 +747,14 @@ export const OvertimeManager: React.FC = () => {
           <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-slate-200 shadow-xl space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div>
-                <h3 className="font-bold text-slate-900 text-sm">Persetujuan Lembur (Approve Overtime)</h3>
-                <p className="text-xs text-slate-500">Konfirmasi persetujuan jam lembur staff</p>
+                <h3 className="font-bold text-slate-900 text-sm">
+                  {approvalModalRecord.approvedOvertimeMinutes != null ? "Persetujuan Ulang Lembur" : "Persetujuan Lembur (Approve Overtime)"}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {approvalModalRecord.approvedOvertimeMinutes != null
+                    ? "Verifikasi kembali durasi koreksi sebelum payroll dilanjutkan."
+                    : "Konfirmasi persetujuan jam lembur staff"}
+                </p>
               </div>
               <button onClick={() => setApprovalModalRecord(null)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-4 h-4" />
@@ -735,11 +787,16 @@ export const OvertimeManager: React.FC = () => {
                   type="checkbox"
                   checked={isNationalHoliday}
                   onChange={(e) => setIsNationalHoliday(e.target.checked)}
+                  disabled={approvalModalRecord.approvedOvertimeMinutes != null}
                   className="mt-0.5"
                 />
                 <span>
                   <span className="block font-semibold">Tanggal merah / hari libur nasional</span>
-                  <span className="block text-[11px] text-slate-500">Centang hanya setelah memverifikasi kalender resmi. Tarif Rp30.000/jam; hari biasa dan Minggu terjadwal Rp15.000/jam.</span>
+                  <span className="block text-[11px] text-slate-500">
+                    {approvalModalRecord.approvedOvertimeMinutes != null
+                      ? "Status hari libur mengikuti persetujuan sebelumnya; koreksi ini hanya mengubah menit yang dibayar."
+                      : "Centang hanya setelah memverifikasi kalender resmi. Tarif Rp30.000/jam; hari biasa dan Minggu terjadwal Rp15.000/jam."}
+                  </span>
                 </span>
               </label>
 
@@ -772,6 +829,81 @@ export const OvertimeManager: React.FC = () => {
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold"
                 >
                   {isSubmitting ? "Menyetujui..." : "Setujui Lembur"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* APPROVED OVERTIME CORRECTION MODAL */}
+      {correctionModalRecord && (
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-slate-200 shadow-xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="font-bold text-slate-900 text-sm">Koreksi Lembur Disetujui</h3>
+                <p className="text-xs text-slate-500">Perubahan akan diajukan ulang untuk persetujuan Super Admin.</p>
+              </div>
+              <button onClick={() => setCorrectionModalRecord(null)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCorrectApproved} className="space-y-3 text-xs">
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1">
+                <div><span className="font-semibold">Tanggal:</span> {correctionModalRecord.date}</div>
+                <div><span className="font-semibold">Durasi aktual:</span> {correctionModalRecord.overtimeMinutes} menit</div>
+                <div><span className="font-semibold">Disetujui sebelumnya:</span> {correctionModalRecord.approvedOvertimeMinutes ?? correctionModalRecord.overtimeMinutes} menit</div>
+                <div><span className="font-semibold">Nilai sebelumnya:</span> Rp{(correctionModalRecord.overtimeAmountSnapshot || 0).toLocaleString("id-ID")}</div>
+              </div>
+
+              <div>
+                <label className="block text-slate-600 font-semibold mb-1">Durasi yang seharusnya dibayar (menit) *</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={correctionModalRecord.overtimeMinutes}
+                  step={1}
+                  value={correctedMinutes}
+                  onChange={(e) => setCorrectedMinutes(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-amber-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 font-semibold mb-1">Alasan koreksi (5-500 karakter) *</label>
+                <textarea
+                  required
+                  minLength={5}
+                  maxLength={500}
+                  rows={3}
+                  value={correctionReason}
+                  onChange={(e) => setCorrectionReason(e.target.value)}
+                  placeholder="Jelaskan kesalahan pada durasi yang sebelumnya disetujui"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-amber-600"
+                />
+              </div>
+
+              <div className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800">
+                Draft payroll akan diperbarui dan tidak dapat dilanjutkan sebelum lembur ini disetujui ulang.
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCorrectionModalRecord(null)}
+                  className="px-4 py-2 border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 font-medium"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-semibold disabled:opacity-50"
+                >
+                  {isSubmitting ? "Mengoreksi..." : "Koreksi & Ajukan Ulang"}
                 </button>
               </div>
             </form>

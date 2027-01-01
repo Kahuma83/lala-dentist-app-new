@@ -3671,6 +3671,21 @@ export class MockDatabase {
   payrolls = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_PAYROLLS)) : [];
   payrollItems = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_PAYROLL_ITEMS)) : [];
   payrollCancellationAudits: any[] = [];
+  overtimeApprovalCorrectionAudits: Array<{
+    id: string;
+    overtimeRecordId: string;
+    payrollId: string | null;
+    previousApprovedMinutes: number;
+    correctedApprovedMinutes: number;
+    previousIsNationalHoliday: boolean;
+    previousAmountSnapshot: number;
+    correctionReason: string;
+    correctedBy: string;
+    correctedAt: string;
+    finalApprovedMinutes?: number;
+    reapprovedBy?: string;
+    resolvedAt?: string;
+  }> = [];
   accounts = JSON.parse(JSON.stringify(MOCK_CHART_OF_ACCOUNTS));
   journals = useMockSeedData ? JSON.parse(JSON.stringify(MOCK_JOURNAL_ENTRIES)) : [];
   branchFinanceReviewRequests: BranchFinanceReviewRequest[] = [];
@@ -3814,6 +3829,9 @@ export class MockDatabase {
         if (Array.isArray(stored.accruals)) this.accruals = stored.accruals;
         if (Array.isArray(stored.payrolls)) this.payrolls = stored.payrolls;
         if (Array.isArray(stored.payrollItems)) this.payrollItems = stored.payrollItems;
+        if (Array.isArray(stored.overtimeApprovalCorrectionAudits)) {
+          this.overtimeApprovalCorrectionAudits = stored.overtimeApprovalCorrectionAudits;
+        }
         if (Array.isArray(stored.accounts)) this.accounts = stored.accounts;
         if (Array.isArray(stored.journals)) this.journals = stored.journals;
         if (Array.isArray(stored.branchFinanceReviewRequests)) {
@@ -3888,6 +3906,7 @@ export class MockDatabase {
         accruals: this.accruals,
         payrolls: this.payrolls,
         payrollItems: this.payrollItems,
+        overtimeApprovalCorrectionAudits: this.overtimeApprovalCorrectionAudits,
         accounts: this.accounts,
         journals: this.journals,
         branchFinanceReviewRequests: this.branchFinanceReviewRequests,
@@ -3950,6 +3969,7 @@ export class MockDatabase {
     this.instance.accruals = JSON.parse(JSON.stringify(MOCK_ACCRUALS));
     this.instance.payrolls = JSON.parse(JSON.stringify(MOCK_PAYROLLS));
     this.instance.payrollItems = JSON.parse(JSON.stringify(MOCK_PAYROLL_ITEMS));
+    this.instance.overtimeApprovalCorrectionAudits = [];
     this.instance.accounts = JSON.parse(JSON.stringify(MOCK_CHART_OF_ACCOUNTS));
     this.instance.journals = JSON.parse(JSON.stringify(MOCK_JOURNAL_ENTRIES));
     this.instance.branchFinanceReviewRequests = [];

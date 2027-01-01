@@ -11310,6 +11310,7 @@ export class SupabaseOvertimeRepository implements OvertimeRepository {
     if (overtimeMinutes <= 0) {
       throw new Error("Tidak ada lembur aktual setelah jadwal/check-out dikoreksi.");
     }
+    const hasPendingApprovalCorrection = item.approvedOvertimeMinutes != null;
 
     const { data: staff, error: staffError } = await supabase
       .from("staff")
@@ -11328,8 +11329,8 @@ export class SupabaseOvertimeRepository implements OvertimeRepository {
       actual_end_at: actualEnd.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Jakarta" }),
       overtime_minutes: overtimeMinutes,
       overtime_hours: Number((overtimeMinutes / 60).toFixed(2)),
-      approved_overtime_minutes: null,
-      is_national_holiday: false,
+      approved_overtime_minutes: hasPendingApprovalCorrection ? item.approvedOvertimeMinutes : null,
+      is_national_holiday: hasPendingApprovalCorrection ? Boolean(item.isNationalHoliday) : false,
       calculation_method: null,
       hourly_rate_snapshot: null,
       overtime_amount_snapshot: null,
@@ -11370,27 +11371,60 @@ export class SupabaseOvertimeRepository implements OvertimeRepository {
     if (!staff || ![StaffPosition.BRANCH_ADMIN, StaffPosition.ASSISTANT].includes(staff.position)) {
       throw new Error("Lembur hanya dapat disetujui untuk Asisten Dokter dan Admin Cabang.");
     }
-    const payableMinutes = approvedOvertimeMinutes ?? item.overtimeMinutes;
+    const payableMinutes = approvedOvertimeMinutes ?? item.approvedOvertimeMinutes ?? item.overtimeMinutes;
     if (!Number.isInteger(payableMinutes) || payableMinutes <= 0 || payableMinutes > item.overtimeMinutes) {
       throw new Error("Durasi lembur yang disetujui harus berupa menit positif dan tidak boleh melebihi durasi aktual.");
     }
-    const hourlyRate = isNationalHoliday ? 30000 : 15000;
-    const { data, error } = await supabase.from("overtime_records").update({
-      status: OvertimeStatus.APPROVED,
-      approved_overtime_minutes: payableMinutes,
-      overtime_hours: Number((payableMinutes / 60).toFixed(2)),
-      is_national_holiday: isNationalHoliday,
-      calculation_method: "APPROVED_MINUTES_PRORATED",
-      hourly_rate_snapshot: hourlyRate,
-      overtime_amount_snapshot: Math.round((payableMinutes * hourlyRate) / 60),
-      approved_by: approverName,
-      approved_at: AppClock.nowISO(),
-      updated_at: AppClock.nowISO(),
-      updated_by: approverName
-    }).eq("id", id).eq("status", OvertimeStatus.SUBMITTED).select("*").maybeSingle();
+    if (item.approvedOvertimeMinutes != null && isNationalHoliday !== Boolean(item.isNationalHoliday)) {
+      throw new Error("Persetujuan ulang koreksi hanya dapat mengubah menit yang dibayar; status hari libur harus dipertahankan.");
+    }
+    const { data, error } = await supabase.rpc("approve_overtime_and_sync_draft_payroll", {
+      p_overtime_id: id,
+      p_approved_minutes: payableMinutes,
+      p_is_national_holiday: isNationalHoliday,
+      p_approver_name: approverName.trim()
+    });
     if (error) throw new Error(`Gagal menyetujui lembur: ${error.message}`);
-    if (!data) throw new Error("Status lembur berubah atau akses tidak diizinkan; muat ulang data dan coba lagi.");
-    return mapOvertimeFromDb(data);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error("Persetujuan lembur tidak mengembalikan data; muat ulang data dan coba lagi.");
+    return mapOvertimeFromDb(row);
+  }
+  async correctApproved(
+    id: string,
+    approvedOvertimeMinutes: number,
+    reason: string,
+    currentUserRole?: UserRole
+  ): Promise<OvertimeRecord> {
+    ensureSupabaseConnected();
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: hanya Super Admin yang dapat mengoreksi lembur disetujui.");
+    }
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 5 || normalizedReason.length > 500) {
+      throw new Error("Alasan koreksi harus berisi 5 sampai 500 karakter.");
+    }
+    const item = await this.getById(id);
+    if (!item) throw new Error("Catatan lembur tidak ditemukan.");
+    if (item.status !== OvertimeStatus.APPROVED) {
+      throw new Error("Hanya lembur berstatus APPROVED yang dapat dikoreksi.");
+    }
+    if (
+      !Number.isInteger(approvedOvertimeMinutes) ||
+      approvedOvertimeMinutes <= 0 ||
+      approvedOvertimeMinutes > item.overtimeMinutes ||
+      approvedOvertimeMinutes === item.approvedOvertimeMinutes
+    ) {
+      throw new Error("Durasi koreksi harus berupa menit positif, berbeda dari nilai sebelumnya, dan tidak melebihi durasi aktual.");
+    }
+    const { data, error } = await supabase.rpc("correct_approved_overtime", {
+      p_overtime_id: id,
+      p_approved_minutes: approvedOvertimeMinutes,
+      p_reason: normalizedReason
+    });
+    if (error) throw new Error(`Gagal mengoreksi lembur: ${error.message}`);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) throw new Error("Koreksi lembur tidak mengembalikan data; muat ulang data dan coba lagi.");
+    return mapOvertimeFromDb(row);
   }
   async reject(id: string, approverName: string, reason: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord> {
     ensureSupabaseConnected();

@@ -9638,6 +9638,52 @@ export class MockAttendanceRepository implements AttendanceRepository {
 }
 
 export class MockOvertimeRepository implements OvertimeRepository {
+  private syncDraftPayroll(record: OvertimeRecord, overtimeAmount?: number): void {
+    const db = MockDatabase.getInstance();
+    const payroll = db.payrolls.find((item) =>
+      item.staffId === record.staffId &&
+      item.month === Number(record.date.slice(5, 7)) &&
+      item.year === Number(record.date.slice(0, 4))
+    );
+    if (!payroll) return;
+    if (payroll.status !== PayrollStatus.DRAFT) {
+      throw new Error("Koreksi lembur hanya dapat dilakukan sebelum payroll periode ini dikunci.");
+    }
+
+    db.payrollItems = db.payrollItems.filter((item) =>
+      !(item.payrollId === payroll.id && item.sourceId === record.id && item.descriptionSnapshot.startsWith("Lembur Disetujui"))
+    );
+    if (overtimeAmount != null && overtimeAmount > 0) {
+      db.payrollItems.push({
+        id: `mock-overtime-${record.id}`,
+        payrollId: payroll.id,
+        descriptionSnapshot: `Lembur Disetujui (${record.overtimeHours} jam / ${record.date})`,
+        amountSnapshot: overtimeAmount,
+        type: "EARNING",
+        sourceId: record.id
+      });
+    }
+
+    const items = db.payrollItems.filter((item) => item.payrollId === payroll.id);
+    const earnings = items
+      .filter((item) => item.type === "EARNING")
+      .reduce((sum, item) => sum + item.amountSnapshot, 0);
+    const taxItems = items.filter((item) =>
+      item.type === "DEDUCTION" && item.descriptionSnapshot.startsWith("Potongan Pajak")
+    );
+    if (taxItems.length > 1) throw new Error("Draft payroll memiliki lebih dari satu rincian pajak.");
+    if (taxItems.length === 1) {
+      const rate = taxItems[0].descriptionSnapshot.match(/Potongan Pajak \(([\d.]+)% dari bruto\)/);
+      if (!rate) throw new Error("Persentase pajak pada draft payroll tidak dapat dibaca.");
+      taxItems[0].amountSnapshot = calculatePayrollTax(earnings, Number(rate[1]));
+    }
+    payroll.totalDeductions = items
+      .filter((item) => item.type === "DEDUCTION")
+      .reduce((sum, item) => sum + item.amountSnapshot, 0);
+    payroll.netSalary = earnings - payroll.totalDeductions;
+    payroll.updatedAt = AppClock.nowISO();
+  }
+
   async getById(id: string, currentUserRole?: UserRole, userBranchId?: string | null): Promise<OvertimeRecord | null> {
     const db = MockDatabase.getInstance();
     const record = db.overtimes.find(o => o.id === id);
@@ -9863,7 +9909,21 @@ export class MockOvertimeRepository implements OvertimeRepository {
     if (!Number.isInteger(payableMinutes) || payableMinutes <= 0 || payableMinutes > record.overtimeMinutes) {
       throw new Error("Durasi lembur yang disetujui harus berupa menit positif dan tidak boleh melebihi durasi aktual.");
     }
+    const pendingCorrection = db.overtimeApprovalCorrectionAudits.find((audit) =>
+      audit.overtimeRecordId === record.id && !audit.resolvedAt
+    );
+    if (pendingCorrection && isNationalHoliday !== pendingCorrection.previousIsNationalHoliday) {
+      throw new Error("Persetujuan ulang koreksi hanya dapat mengubah menit yang dibayar; status hari libur harus dipertahankan.");
+    }
 
+    const payroll = db.payrolls.find((item) =>
+      item.staffId === record.staffId &&
+      item.month === Number(record.date.slice(5, 7)) &&
+      item.year === Number(record.date.slice(0, 4))
+    );
+    if (payroll && payroll.status !== PayrollStatus.DRAFT) {
+      throw new Error("Lembur tidak dapat disetujui setelah payroll periode ini dikunci.");
+    }
     record.status = OvertimeStatus.APPROVED;
     record.approvedOvertimeMinutes = payableMinutes;
     record.overtimeHours = Number((payableMinutes / 60).toFixed(2));
@@ -9875,6 +9935,72 @@ export class MockOvertimeRepository implements OvertimeRepository {
     record.approvedAt = AppClock.nowISO();
     record.updatedAt = AppClock.nowISO();
     record.updatedBy = approverName;
+    this.syncDraftPayroll(record, record.overtimeAmountSnapshot);
+    if (pendingCorrection) {
+      pendingCorrection.finalApprovedMinutes = payableMinutes;
+      pendingCorrection.reapprovedBy = approverName;
+      pendingCorrection.resolvedAt = AppClock.nowISO();
+    }
+    return JSON.parse(JSON.stringify(record));
+  }
+
+  async correctApproved(
+    id: string,
+    approvedOvertimeMinutes: number,
+    reason: string,
+    currentUserRole?: UserRole
+  ): Promise<OvertimeRecord> {
+    const db = MockDatabase.getInstance();
+    if (currentUserRole !== UserRole.SUPER_ADMIN) {
+      throw new Error("Akses ditolak: hanya Super Admin yang dapat mengoreksi lembur disetujui.");
+    }
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 5 || normalizedReason.length > 500) {
+      throw new Error("Alasan koreksi harus berisi 5 sampai 500 karakter.");
+    }
+    const record = db.overtimes.find((item) => item.id === id);
+    if (!record) throw new Error("Catatan lembur tidak ditemukan.");
+    if (record.status !== OvertimeStatus.APPROVED) {
+      throw new Error("Hanya lembur berstatus APPROVED yang dapat dikoreksi.");
+    }
+    if (
+      !Number.isInteger(approvedOvertimeMinutes) ||
+      approvedOvertimeMinutes <= 0 ||
+      approvedOvertimeMinutes > record.overtimeMinutes ||
+      approvedOvertimeMinutes === record.approvedOvertimeMinutes
+    ) {
+      throw new Error("Durasi koreksi harus berupa menit positif, berbeda dari nilai sebelumnya, dan tidak melebihi durasi aktual.");
+    }
+    if (record.overtimeAmountSnapshot == null || record.approvedOvertimeMinutes == null) {
+      throw new Error("Snapshot persetujuan lembur tidak lengkap dan tidak dapat dikoreksi.");
+    }
+    const payroll = db.payrolls.find((item) =>
+      item.staffId === record.staffId &&
+      item.month === Number(record.date.slice(5, 7)) &&
+      item.year === Number(record.date.slice(0, 4))
+    );
+    this.syncDraftPayroll(record);
+    db.overtimeApprovalCorrectionAudits.push({
+      id: `mock-overtime-correction-${record.id}-${Date.now()}`,
+      overtimeRecordId: record.id,
+      payrollId: payroll?.id || null,
+      previousApprovedMinutes: record.approvedOvertimeMinutes,
+      correctedApprovedMinutes: approvedOvertimeMinutes,
+      previousIsNationalHoliday: Boolean(record.isNationalHoliday),
+      previousAmountSnapshot: record.overtimeAmountSnapshot,
+      correctionReason: normalizedReason,
+      correctedBy: currentUserRole,
+      correctedAt: AppClock.nowISO()
+    });
+    record.status = OvertimeStatus.SUBMITTED;
+    record.approvedOvertimeMinutes = approvedOvertimeMinutes;
+    record.hourlyRateSnapshot = null;
+    record.overtimeAmountSnapshot = null;
+    record.calculationMethod = null;
+    record.approvedBy = null;
+    record.approvedAt = null;
+    record.updatedAt = AppClock.nowISO();
+    record.updatedBy = "Super Admin";
     return JSON.parse(JSON.stringify(record));
   }
 
@@ -9943,13 +10069,14 @@ export class MockOvertimeRepository implements OvertimeRepository {
       throw new Error("Tidak ada lembur aktual setelah jadwal/check-out dikoreksi.");
     }
 
+    const hasPendingApprovalCorrection = record.approvedOvertimeMinutes != null;
     record.scheduledEndAt = attendance.scheduledEndAt;
     record.actualEndAt = attendance.actualCheckOutAt;
     record.overtimeMinutes = overtimeMinutes;
     record.overtimeHours = Number((overtimeMinutes / 60).toFixed(2));
     record.status = OvertimeStatus.SUBMITTED;
-    record.approvedOvertimeMinutes = null;
-    record.isNationalHoliday = false;
+    record.approvedOvertimeMinutes = hasPendingApprovalCorrection ? record.approvedOvertimeMinutes : null;
+    record.isNationalHoliday = hasPendingApprovalCorrection ? Boolean(record.isNationalHoliday) : false;
     record.calculationMethod = null;
     record.hourlyRateSnapshot = null;
     record.overtimeAmountSnapshot = null;
