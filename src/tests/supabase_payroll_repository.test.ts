@@ -40,6 +40,14 @@ function createQuery(
       call.filters.push(["lt", column, value]);
       return query;
     }),
+    order: vi.fn((column: string, options: unknown) => {
+      call.filters.push(["order", column, options]);
+      return query;
+    }),
+    range: vi.fn((from: number, to: number) => {
+      call.filters.push(["range", `${from}-${to}`, null]);
+      return query;
+    }),
     is: vi.fn((column: string, value: unknown) => {
       call.filters.push(["is", column, value]);
       return query;
@@ -719,11 +727,92 @@ describe("Supabase payroll repository", () => {
     const accrualQuery = calls.find((call) => call.table === "compensation_accruals");
     expect(accrualQuery?.filters).toContainEqual(["gte", "accrued_at", "2026-09-30T17:00:00.000Z"]);
     expect(accrualQuery?.filters).toContainEqual(["lt", "accrued_at", "2026-10-31T17:00:00.000Z"]);
+    expect(accrualQuery?.filters).toContainEqual(["in", "staff_id", ["staff-1"]]);
     if (payrollBranchId === "branch-1") {
       expect(accrualQuery?.filters).not.toContainEqual(["eq", "branch_id", "branch-1"]);
     } else {
       expect(accrualQuery?.filters).toContainEqual(["eq", "branch_id", "branch-2"]);
     }
+  });
+
+  it("loads all portal incentive accrual pages for the employee without fetching unrelated staff", async () => {
+    const accruals = [
+      ...Array.from({ length: 500 }, (_, index) => ({
+        id: `other-branch-${index}`,
+        source_id: `treatment-${index}`,
+        staff_id: "staff-1",
+        branch_id: "branch-2",
+        rule_type_snapshot: "OTHER",
+        amount: 1,
+        accrued_at: "2026-10-12T03:00:00.000Z"
+      })),
+      {
+        id: "portal-accrual",
+        source_id: "visit-portal",
+        staff_id: "staff-1",
+        branch_id: "branch-2",
+        rule_type_snapshot: "STAFF_VISIT_REFERRAL",
+        amount: 596_000,
+        accrued_at: "2026-10-12T03:00:00.000Z"
+      },
+      {
+        id: "unrelated-staff",
+        source_id: "unrelated-treatment",
+        staff_id: "staff-2",
+        branch_id: "branch-2",
+        rule_type_snapshot: "STAFF_VISIT_REFERRAL",
+        amount: 9_000_000,
+        accrued_at: "2026-10-12T03:00:00.000Z"
+      }
+    ];
+    vi.spyOn(supabaseLib.supabase, "from").mockImplementation(((table: string) =>
+      createQuery(table, calls, (call) => {
+        if (call.table === "staff") {
+          return { data: { id: "staff-1", branch_id: "branch-1", position: "BRANCH_ADMIN" }, error: null };
+        }
+        if (call.table === "dental_branches") {
+          return { data: { id: "branch-1", is_active: true }, error: null };
+        }
+        if (call.table === "monthly_payrolls" && call.action === "select") return { data: null, error: null };
+        if (call.table === "compensation_accruals") {
+          const staffFilter = call.filters.find(([operator, column]) => operator === "in" && column === "staff_id")?.[2] as string[];
+          const range = call.filters.find(([operator]) => operator === "range")?.[1] as string;
+          const [from, to] = range.split("-").map(Number);
+          return {
+            data: accruals
+              .filter((accrual) => staffFilter.includes(accrual.staff_id))
+              .slice(from, to + 1),
+            error: null
+          };
+        }
+        return { data: [], error: null };
+      })) as any);
+    const rpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({
+      data: {
+        id: "payroll-branch-1",
+        staff_id: "staff-1",
+        branch_id: "branch-1",
+        month: 10,
+        year: 2026,
+        base_salary: 1_500_000,
+        total_compensation: 596_000,
+        total_deductions: 0,
+        net_salary: 2_096_000,
+        status: "DRAFT"
+      },
+      error: null
+    } as any);
+
+    await payrollRepo.generateMonthlyPayroll("staff-1", 10, 2026, 1_500_000, false, "branch-1");
+
+    const accrualQueries = calls.filter((call) => call.table === "compensation_accruals");
+    expect(accrualQueries).toHaveLength(2);
+    expect(accrualQueries.map((call) => call.filters.find(([operator]) => operator === "range")?.[1]))
+      .toEqual(["0-499", "500-999"]);
+    expect(rpc.mock.calls[0][1]?.p_payroll_payload).toMatchObject({ total_compensation: 596_000 });
+    const savedItems = rpc.mock.calls[0][1]?.p_payroll_items as Array<Record<string, unknown>>;
+    expect(savedItems.filter((item) => item.source_id === "portal-accrual")).toHaveLength(1);
+    expect(savedItems.some((item) => item.source_id === "unrelated-staff")).toBe(false);
   });
 
   it("uses the fixed Rp60,000 daily absence deduction for doctor payroll", async () => {

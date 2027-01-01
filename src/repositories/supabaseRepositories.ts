@@ -9268,12 +9268,28 @@ export class SupabasePayrollRepository implements PayrollRepository {
     existingQuery = branchId
       ? existingQuery.eq("branch_id", branchId)
       : existingQuery.is("branch_id", null);
-    let accrualQuery = supabase
-      .from("compensation_accruals")
-      .select("id, amount, source_id, accrued_at, staff_id, rule_type_snapshot, branch_id")
-      .gte("accrued_at", accrualPeriod.startInclusive)
-      .lt("accrued_at", accrualPeriod.endExclusive);
-    if (branchId && !isPortalIncentivePayroll) accrualQuery = accrualQuery.eq("branch_id", branchId);
+    const loadAccruals = async () => {
+      const rows: any[] = [];
+      const pageSize = 500;
+      for (let offset = 0; ; offset += pageSize) {
+        let accrualPageQuery = supabase
+          .from("compensation_accruals")
+          .select("id, amount, source_id, accrued_at, staff_id, rule_type_snapshot, branch_id")
+          .in("staff_id", [...candidateIds])
+          .gte("accrued_at", accrualPeriod.startInclusive)
+          .lt("accrued_at", accrualPeriod.endExclusive)
+          .order("accrued_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(offset, offset + pageSize - 1);
+        if (branchId && !isPortalIncentivePayroll) accrualPageQuery = accrualPageQuery.eq("branch_id", branchId);
+        const { data, error } = await accrualPageQuery;
+        if (error) throw new Error(`Gagal memuat komisi tindakan periode ini: ${error.message}`);
+        const pageRows = data || [];
+        rows.push(...pageRows);
+        if (pageRows.length < pageSize) break;
+      }
+      return rows;
+    };
     let overtimeQuery = supabase
       .from("overtime_records")
       .select("id, date, overtime_hours, overtime_amount_snapshot, staff_id, branch_id")
@@ -9299,7 +9315,7 @@ export class SupabasePayrollRepository implements PayrollRepository {
     if (branchId) replacementQuery = replacementQuery.eq("branch_id", branchId);
     const [
       existingResult,
-      accrualsResult,
+      accruals,
       overtimeResult,
       attendanceResult,
       replacementResult,
@@ -9307,7 +9323,7 @@ export class SupabasePayrollRepository implements PayrollRepository {
       doctorSchedulesResult
     ] = await Promise.all([
       existingQuery.maybeSingle(),
-      accrualQuery,
+      loadAccruals(),
       overtimeQuery,
       attendanceQuery,
       replacementQuery,
@@ -9327,7 +9343,6 @@ export class SupabasePayrollRepository implements PayrollRepository {
     ]);
 
     if (existingResult.error) throw new Error(`Gagal memeriksa payroll periode ini: ${existingResult.error.message}`);
-    if (accrualsResult.error) throw new Error(`Gagal memuat komisi tindakan periode ini: ${accrualsResult.error.message}`);
     if (overtimeResult.error) throw new Error(`Gagal memuat lembur yang disetujui: ${overtimeResult.error.message}`);
     if (attendanceResult.error) throw new Error(`Gagal memuat ketidakhadiran periode ini: ${attendanceResult.error.message}`);
     if (replacementResult.error) throw new Error(`Gagal memuat penugasan pengganti terkonfirmasi: ${replacementResult.error.message}`);
@@ -9340,7 +9355,7 @@ export class SupabasePayrollRepository implements PayrollRepository {
       throw new Error(`Payroll periode ${month}/${year} sudah berstatus ${existing.status} dan tidak dapat dihitung ulang.`);
     }
 
-    const accruals = (accrualsResult.data || []).filter((row: any) => {
+    const filteredAccruals = accruals.filter((row: any) => {
       if (!candidateIds.has(row.staff_id)) return false;
       if (consolidatesPortalIncentives && isEmployeePortalIncentiveRuleType(row.rule_type_snapshot)) {
         return row.staff_id === staff.id && isPortalIncentivePayroll;
@@ -9381,7 +9396,7 @@ export class SupabasePayrollRepository implements PayrollRepository {
     if (!Number.isFinite(salary) || salary < 0) {
       throw new Error("Gaji pokok harus berupa nominal nol atau lebih.");
     }
-    let totalCompensation = accruals.reduce((sum: number, row: any) => sum + (Number(row.amount) || 0), 0);
+    let totalCompensation = filteredAccruals.reduce((sum: number, row: any) => sum + (Number(row.amount) || 0), 0);
     const presentAttendanceCount = (attendanceResult.data || []).filter((row: any) =>
       candidateIds.has(row.staff_id) && row.attendance_status === AttendanceStatus.PRESENT
     ).length;
@@ -9435,7 +9450,7 @@ export class SupabasePayrollRepository implements PayrollRepository {
         amount_snapshot: Math.round(salary),
         type: "EARNING"
       },
-      ...accruals.map((row: any) => ({
+      ...filteredAccruals.map((row: any) => ({
         description_snapshot: consolidatesPortalIncentives && isEmployeePortalIncentiveRuleType(row.rule_type_snapshot)
           ? `Total Insentif Portal (#${row.source_id || row.id})`
           : row.rule_type_snapshot === "STAFF_VISIT_REFERRAL"
