@@ -688,14 +688,27 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
           treatment
         ]);
       });
-      const newAccruals = createdAccruals.filter((accrual) => !accruals.some((item) => item.id === accrual.id));
+      const reconciledAccruals = [...new Map(
+        createdAccruals.map((accrual) => [accrual.id, accrual])
+      ).values()];
+      const newAccruals = reconciledAccruals.filter((accrual) =>
+        !accruals.some((item) => item.id === accrual.id)
+      );
       setAccruals((current) => {
+        const reconciledById = new Map(reconciledAccruals.map((accrual) => [accrual.id, accrual]));
         const existingIds = new Set(current.map((item) => item.id));
-        return [...newAccruals.filter((item) => !existingIds.has(item.id)), ...current];
+        return [
+          ...newAccruals.filter((item) => !existingIds.has(item.id)),
+          ...current.map((item) => reconciledById.get(item.id) || item)
+        ];
       });
       setAccrualSourceTreatments((current) => {
         const next = new Map(current);
-        newAccruals.forEach((accrual) => {
+        reconciledAccruals.forEach((accrual) => {
+          const previousSourceId = accruals.find((item) => item.id === accrual.id)?.sourceId;
+          if (previousSourceId && previousSourceId !== accrual.sourceId) {
+            next.delete(previousSourceId);
+          }
           const referralSource = accrual.sourceId.match(/^referral:visit:([^:]+)(?::treatment:([^:]+))?$/);
           const treatment = referralSource?.[2]
             ? treatmentsById.get(referralSource[2])
@@ -715,9 +728,9 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
         return next;
       });
       setFeedbackMessage(
-        newAccruals.length > 0
-          ? `${newAccruals.length} akrual kompensasi berhasil disinkronkan dari ${completedTreatments.length} tindakan dengan invoice lunas pada periode yang dipilih.`
-          : `Tidak ada akrual baru dari ${completedTreatments.length} tindakan selesai dengan invoice lunas pada periode yang dipilih. Pastikan aturan kompensasi aktif dan tanggal berlakunya sesuai.`
+        reconciledAccruals.length > 0
+          ? `${reconciledAccruals.length} akrual kompensasi baru atau diperbarui dari ${completedTreatments.length} tindakan dengan invoice lunas pada periode yang dipilih.`
+          : `Tidak ada akrual baru atau perubahan dari ${completedTreatments.length} tindakan selesai dengan invoice lunas pada periode yang dipilih. Pastikan aturan kompensasi aktif dan tanggal berlakunya sesuai.`
       );
       if (failures.length > 0) {
         setErrorMessage(`${failures.length} tindakan gagal disinkronkan. Contoh: ${failures[0]}`);
@@ -1379,7 +1392,7 @@ export const Compensation: React.FC<{ employeePortal?: boolean }> = ({ employeeP
             <div className="flex flex-col gap-3 p-3 border-b border-slate-100 sm:flex-row sm:items-end sm:justify-between">
               <div className="space-y-2">
                 <p className="text-xs text-slate-500">
-                  Sinkronisasi mengikuti filter periode di bawah. Hanya tindakan selesai dengan invoice lunas pada periode itu yang diperiksa; akrual yang sudah ada tidak diduplikasi.
+                  Sinkronisasi memeriksa tindakan selesai dengan invoice lunas pada periode yang dipilih. Jika tindakan kunjungan berubah, insentif asisten dihitung ulang; payroll DRAFT ikut diperbarui dan koreksi dicatat.
                 </p>
               </div>
               <button
