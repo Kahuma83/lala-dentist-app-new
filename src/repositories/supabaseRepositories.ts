@@ -9477,7 +9477,7 @@ export class SupabasePayrollRepository implements PayrollRepository {
         type: "EARNING"
       }] : []),
       ...replacementAssignments.map((row: any) => ({
-        description_snapshot: `Upah Pengganti (${row.covered_date}; gaji pegawai digantikan Rp${(Number(row.absent_base_salary_snapshot) || 0).toLocaleString("id-ID")} ÷ 25)`,
+        description_snapshot: `Upah Pengganti (${row.covered_date})`,
         amount_snapshot: Number(row.amount_snapshot) || 0,
         type: "EARNING",
         source_id: row.id

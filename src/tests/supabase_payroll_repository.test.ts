@@ -650,7 +650,7 @@ describe("Supabase payroll repository", () => {
       .toMatchObject([
         { description_snapshot: "Gaji Pokok Periode 10/2026", amount_snapshot: 2_500_000, type: "EARNING" },
         { description_snapshot: "Insentif Kompensasi Tindakan (#treatment-1)", amount_snapshot: 50_000, source_id: "accrual-1" },
-        { description_snapshot: "Upah Pengganti (2026-10-12; gaji pegawai digantikan Rp1.000.000 ÷ 25)", amount_snapshot: 40_000, source_id: "replacement-1" },
+        { description_snapshot: "Upah Pengganti (2026-10-12)", amount_snapshot: 40_000, source_id: "replacement-1" },
         { description_snapshot: "Lembur Disetujui (2 jam / 2026-10-12)", amount_snapshot: 25_000, source_id: "overtime-1" }
       ]);
     expect(calls.find((call) => call.table === "compensation_accruals")?.filters).toContainEqual([
