@@ -35,6 +35,7 @@ interface SuperAdminRecapCorrectionsProps {
 }
 
 const PAGE_SIZE = 20;
+const PATIENT_NAME_BATCH_SIZE = 200;
 
 function isInMonthRange(value: string | undefined, startMonth: string, endMonth: string): boolean {
   const operationalDate = getOperationalDateString(value);
@@ -79,6 +80,7 @@ export const SuperAdminRecapCorrections: React.FC<SuperAdminRecapCorrectionsProp
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [visits, setVisits] = useState<PatientVisit[]>([]);
   const [treatments, setTreatments] = useState<TreatmentJob[]>([]);
+  const [visitPatientNames, setVisitPatientNames] = useState<Map<string, string>>(new Map());
   const [referralStaff, setReferralStaff] = useState<ReferralStaffOption[]>([]);
   const [picCandidates, setPicCandidates] = useState<TreatmentPicStaffCandidate[]>([]);
   const [loading, setLoading] = useState(true);
@@ -123,10 +125,32 @@ export const SuperAdminRecapCorrections: React.FC<SuperAdminRecapCorrectionsProp
         if (!Array.isArray(referralResult.data) || !referralResult.data.every(isReferralStaffOption)) {
           throw new Error("Format daftar staf referral dari server tidak valid.");
         }
+        const patientIds = Array.from(new Set(allVisits
+          .filter((visit) =>
+            isInMonthRange(visit.visitDateTime, startMonth, endMonth)
+            && (branchFilter === "ALL" || visit.branchId === branchFilter)
+          )
+          .map((visit) => visit.patientId)
+          .filter(Boolean)));
+        const patientNameBatches = await Promise.all(
+          Array.from(
+            { length: Math.ceil(patientIds.length / PATIENT_NAME_BATCH_SIZE) },
+            (_, index) => patientIds.slice(
+              index * PATIENT_NAME_BATCH_SIZE,
+              (index + 1) * PATIENT_NAME_BATCH_SIZE
+            )
+          ).map((batch) => repos.patient.getPatientNamesByIds(batch, currentUser.role))
+        );
+        const patientNames = new Map<string, string>();
+        for (const patient of patientNameBatches.flat()) {
+          const name = patient.fullName?.trim() || patient.name?.trim();
+          if (name) patientNames.set(patient.id, name);
+        }
         if (!active) return;
         setBookings(allBookings);
         setVisits(allVisits);
         setTreatments(allTreatments);
+        setVisitPatientNames(patientNames);
         setReferralStaff(referralResult.data.map((row) => ({
           id: row.id,
           fullName: row.full_name,
@@ -160,10 +184,14 @@ export const SuperAdminRecapCorrections: React.FC<SuperAdminRecapCorrectionsProp
 
   const branchNameById = useMemo(() => new Map(branches.map((branch) => [branch.id, branch.name])), [branches]);
   const staffNameById = useMemo(() => new Map(staff.map((person) => [person.id, person.fullName])), [staff]);
-  const patientNameById = useMemo(() => new Map(patients.map((patient) => [
-    patient.id,
-    patient.fullName || patient.name
-  ])), [patients]);
+  const patientNameById = useMemo(() => {
+    const names = new Map(patients.map((patient) => [
+      patient.id,
+      patient.fullName || patient.name
+    ]));
+    visitPatientNames.forEach((name, id) => names.set(id, name));
+    return names;
+  }, [patients, visitPatientNames]);
 
   const referralRows = useMemo(() => {
     const query = search.trim().toLocaleLowerCase("id-ID");
