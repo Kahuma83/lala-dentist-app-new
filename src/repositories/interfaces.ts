@@ -472,7 +472,8 @@ export interface BookingRepository {
   updateBookingReferral(
     bookingId: string,
     referringStaffId: string | null,
-    currentUserRole?: UserRole
+    currentUserRole?: UserRole,
+    reason?: string
   ): Promise<{
     booking: Booking;
     transferredAccrualCount: number;

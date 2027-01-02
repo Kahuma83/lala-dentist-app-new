@@ -7,6 +7,7 @@ import {
   Clock3,
   Download,
   FileSearch,
+  Pencil,
   Percent,
   RefreshCw,
   Search,
@@ -47,6 +48,7 @@ import {
   RECAP_ROWS_PER_PAGE
 } from "../utils/superAdminRecaps";
 import { getOperationalDateString, getTodayDateString } from "../utils/dateUtils";
+import { SuperAdminRecapCorrections } from "../components/SuperAdminRecapCorrections";
 import {
   createSuperAdminRecapWorkbook,
   RecapExcelBankBalance,
@@ -55,7 +57,7 @@ import {
   RecapExcelOvertime
 } from "../utils/superAdminRecapExcel";
 
-type RecapTab = "JAPEL" | "STAFF_INCENTIVES" | "OVERTIME" | "DOCTOR_TAX" | "FU_RANKING" | "HISTORY";
+type RecapTab = "JAPEL" | "STAFF_INCENTIVES" | "OVERTIME" | "DOCTOR_TAX" | "FU_RANKING" | "HISTORY" | "CORRECTIONS";
 
 interface AccrualDbRow {
   id: string;
@@ -195,7 +197,8 @@ const RECAP_TABS: Array<{ id: RecapTab; label: string; icon: React.ComponentType
   { id: "OVERTIME", label: "Lembur", icon: Clock3 },
   { id: "DOCTOR_TAX", label: "Pajak Dokter", icon: Percent },
   { id: "FU_RANKING", label: "Peringkat Referral (FU)", icon: BarChart3 },
-  { id: "HISTORY", label: "Pencarian Riwayat", icon: FileSearch }
+  { id: "HISTORY", label: "Pencarian Riwayat", icon: FileSearch },
+  { id: "CORRECTIONS", label: "Koreksi Referral/PIC", icon: Pencil }
 ];
 
 const PAGE_SIZE = 1000;
@@ -521,6 +524,11 @@ export const SuperAdminRecaps: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
+      if (activeTab === "CORRECTIONS") {
+        setLoading(false);
+        setError(null);
+        return;
+      }
       setLoading(true);
       setError(null);
       if (!monthRange || !dateRange) {
@@ -1065,7 +1073,7 @@ export const SuperAdminRecaps: React.FC = () => {
             <span>Rekapan Super Admin</span>
           </div>
           <h1 className="mt-1 text-2xl font-bold text-slate-900">Rekapan Operasional</h1>
-          <p className="mt-1 text-sm text-slate-500">Japel, insentif staf, lembur, pajak dokter, FU, dan pencarian riwayat.</p>
+          <p className="mt-1 text-sm text-slate-500">Japel, insentif staf, lembur, pajak dokter, FU, riwayat, dan koreksi data.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -1077,15 +1085,17 @@ export const SuperAdminRecaps: React.FC = () => {
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             Perbarui
           </button>
-          <button
-            type="button"
-            onClick={() => void handleExportExcel()}
-            disabled={exporting || loading || !monthRange || !dateRange}
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            {exporting ? "Menyiapkan Excel..." : "Ekspor Excel"}
-          </button>
+          {activeTab !== "CORRECTIONS" && (
+            <button
+              type="button"
+              onClick={() => void handleExportExcel()}
+              disabled={exporting || loading || !monthRange || !dateRange}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              {exporting ? "Menyiapkan Excel..." : "Ekspor Excel"}
+            </button>
+          )}
         </div>
       </header>
 
@@ -1353,6 +1363,15 @@ export const SuperAdminRecaps: React.FC = () => {
             empty="Tidak ada riwayat yang cocok. Masukkan kata kunci lalu tekan Cari Riwayat."
           />
         </section>
+      )}
+      {activeTab === "CORRECTIONS" && (
+        <SuperAdminRecapCorrections
+          startMonth={startMonth}
+          endMonth={endMonth}
+          branchFilter={branchFilter}
+          reloadKey={reloadKey}
+          onRefresh={() => setReloadKey((value) => value + 1)}
+        />
       )}
     </div>
   );

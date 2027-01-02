@@ -2261,7 +2261,8 @@ export class MockBookingRepository implements BookingRepository {
   async updateBookingReferral(
     bookingId: string,
     referringStaffId: string | null,
-    currentUserRole?: UserRole
+    currentUserRole?: UserRole,
+    reason?: string
   ): Promise<{
     booking: Booking;
     transferredAccrualCount: number;
@@ -2270,6 +2271,9 @@ export class MockBookingRepository implements BookingRepository {
   }> {
     if (currentUserRole !== UserRole.SUPER_ADMIN) {
       throw new Error("Hanya Super Admin yang dapat memindahkan referral booking.");
+    }
+    if (reason !== undefined && (reason.trim().length < 5 || reason.trim().length > 500)) {
+      throw new Error("Alasan koreksi referral wajib diisi 5 sampai 500 karakter.");
     }
 
     const booking = db.bookings.find((item) => item.id === bookingId);

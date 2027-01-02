@@ -403,6 +403,20 @@ describe("Booking visit referral incentives", () => {
     expect(migration).toContain("public.is_super_admin()");
   });
 
+  it("records a required reason when referral corrections are made from the recap workflow", () => {
+    const migration = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/manual-migrations/20270331000000_audit_booking_referral_corrections.sql"),
+      "utf8"
+    );
+
+    expect(migration).toContain("CREATE TABLE IF NOT EXISTS public.booking_referral_correction_audit");
+    expect(migration).toContain("char_length(btrim(reason)) BETWEEN 5 AND 500");
+    expect(migration).toContain("public.update_booking_referral_and_accrue_missing");
+    expect(migration).toContain("transferred_accrual_count");
+    expect(migration).toContain("updated_draft_payroll_count");
+    expect(migration).toContain("public.is_super_admin()");
+  });
+
   it("uses the guarded database function to update a referral and transfer accrued incentives", async () => {
     vi.spyOn(supabaseLib, "isSupabaseConfigured", "get").mockReturnValue(true);
     const bookingId = "00000000-0000-4000-8000-000000000001";
@@ -442,6 +456,46 @@ describe("Booking visit referral incentives", () => {
       transferredAccrualCount: 2,
       createdReferralAccrualCount: 1,
       updatedDraftPayrollCount: 1
+    });
+  });
+
+  it("uses the audited referral RPC when a correction reason is provided", async () => {
+    vi.spyOn(supabaseLib, "isSupabaseConfigured", "get").mockReturnValue(true);
+    const bookingId = "00000000-0000-4000-8000-000000000011";
+    const referringStaffId = "00000000-0000-4000-8000-000000000012";
+    const reason = "Referral booking salah pilih";
+    const rpc = vi.spyOn(supabaseLib.supabase, "rpc").mockResolvedValue({
+      data: {
+        booking_data: {
+          id: bookingId,
+          patient_id: "00000000-0000-4000-8000-000000000013",
+          branch_id: "00000000-0000-4000-8000-000000000014",
+          doctor_id: "00000000-0000-4000-8000-000000000015",
+          booking_date_time: "2026-10-15T02:00:00.000Z",
+          status: "CONFIRMED",
+          referring_staff_id: referringStaffId,
+          created_at: "2026-10-01T00:00:00.000Z",
+          updated_at: "2026-10-20T00:00:00.000Z"
+        },
+        transferred_accrual_count: 1,
+        created_referral_accrual_count: 0,
+        updated_draft_payroll_count: 1,
+        audit_id: "00000000-0000-4000-8000-000000000016"
+      },
+      error: null
+    } as any);
+
+    await new SupabaseBookingRepository().updateBookingReferral(
+      bookingId,
+      referringStaffId,
+      UserRole.SUPER_ADMIN,
+      reason
+    );
+
+    expect(rpc).toHaveBeenCalledWith("update_booking_referral_with_audit", {
+      p_booking_id: bookingId,
+      p_referring_staff_id: referringStaffId,
+      p_reason: reason
     });
   });
 });

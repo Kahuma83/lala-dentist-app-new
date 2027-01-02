@@ -3343,7 +3343,8 @@ export class SupabaseBookingRepository implements BookingRepository {
   async updateBookingReferral(
     bookingId: string,
     referringStaffId: string | null,
-    currentUserRole?: UserRole
+    currentUserRole?: UserRole,
+    reason?: string
   ): Promise<{
     booking: Booking;
     transferredAccrualCount: number;
@@ -3358,10 +3359,19 @@ export class SupabaseBookingRepository implements BookingRepository {
       throw new Error("ID booking atau staf referral tidak valid.");
     }
 
-    const { data, error } = await supabase.rpc("update_booking_referral_and_accrue_missing", {
+    const cleanReason = reason?.trim();
+    if (reason !== undefined && (!cleanReason || cleanReason.length < 5 || cleanReason.length > 500)) {
+      throw new Error("Alasan koreksi referral wajib diisi 5 sampai 500 karakter.");
+    }
+    const rpcArgs = {
       p_booking_id: bookingId,
-      p_referring_staff_id: referringStaffId
-    });
+      p_referring_staff_id: referringStaffId,
+      ...(cleanReason ? { p_reason: cleanReason } : {})
+    };
+    const { data, error } = await supabase.rpc(
+      cleanReason ? "update_booking_referral_with_audit" : "update_booking_referral_and_accrue_missing",
+      rpcArgs
+    );
     if (error) throw new Error(`Gagal memindahkan insentif referral: ${error.message}`);
     const result = Array.isArray(data) ? data[0] : data;
     if (!result?.booking_data || !this.isBookingReferralTransferResult(result)) {
